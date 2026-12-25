@@ -51,6 +51,13 @@
         document.querySelector('#movie_player').classList.toggle('ad-showing', on);
       }
     },
+    // An ad as YouTube shows one: a video of its own in the same player, which
+    // starts a little before the page says it's an ad.
+    async adBreak(on, late = 0) {
+      if (on) standin.left = video.currentTime;
+      await load(on ? { length: 15 } : { resumeAt: standin.left });
+      setTimeout(() => standin.ad(on), late);
+    },
     // Changing title inside the page, as both sites do.
     go(id, opts) {
       history.pushState({}, '', netflix ? `/watch/${id}` : `/watch?v=${id}`);

@@ -6,7 +6,8 @@ const api = globalThis.browser ?? globalThis.chrome;
 const Media = globalThis.BackrowMedia;
 const ROOM = globalThis.BACKROW_ROOM;
 
-let room = null; // port to the room tab
+const rooms = new Map(); // every room tab's port -> has its person come in?
+let room = null; // the one that leads the movie
 let movie = null; // port to the movie tab
 
 // The browser can stop this script whenever it's quiet, so what has to outlast
@@ -35,33 +36,60 @@ api.runtime.onConnect.addListener((port) => {
   else port.disconnect();
 });
 
+// The room can be open in more than one tab. The one its person came in from
+// last leads the movie; a tab still at the door never takes over.
 function roomPort(port) {
+  rooms.set(port, false);
   port.onMessage.addListener(async (m) => {
     if (m.t === 'ping') return;
     if (m.t === 'hello') {
-      room = port;
+      rooms.delete(port);
+      rooms.set(port, !!m.in); // the newest goes last
+      if (m.in) {
+        if (room && room !== port) post(room, { t: 'left' });
+        room = port;
+      } else if (room === port) {
+        room = null;
+      }
       api.storage.local.set({ roomUrl: port.sender.url });
       const { movieTab, pending } = await session.get();
-      post(port, { t: 'ext', movie: !!(await getTab(movieTab)) });
+      post(port, { t: 'ext', movie: room === port && !!(await getTab(movieTab)), was: m.watching });
       if (pending) {
         await session.set({ pending: null });
         post(port, { t: 'put', ...pending });
       }
-      post(movie, { t: 'room' });
+      if (room === port) post(movie, { t: 'room' });
       return;
     }
-    if (port !== room) return; // a second room tab; the newest one leads
+    if (port !== room) return;
     if (m.t === 'open') open(m);
     else if (m.t === 'close') release();
     else post(movie, m);
   });
-  port.onDisconnect.addListener(() => {
-    if (room !== port) return;
-    room = null;
-    // A reload brings it straight back. Otherwise give the movie tab its
-    // player back.
-    setTimeout(() => { if (!room) post(movie, { t: 'bye' }); }, 3000);
+  port.onDisconnect.addListener(async () => {
+    rooms.delete(port);
+    if (room === port) {
+      room = [...rooms].filter(([, inside]) => inside).at(-1)?.[0] ?? null;
+      if (room) { // another tab they had come in from
+        const { movieTab } = await session.get();
+        post(room, { t: 'ext', movie: !!(await getTab(movieTab)) });
+        post(movie, { t: 'room' });
+        return;
+      }
+    }
+    // A reload brings it straight back, by way of the door. Otherwise give the
+    // movie tab its player back.
+    setTimeout(() => { if (!rooms.size) letGo(); }, 3000);
+    setTimeout(() => { if (!room) letGo(); }, 30000);
   });
+}
+
+// Stops leading the movie tab, but remembers it for the next "I'm in".
+async function letGo() {
+  const { movieTab } = await session.get();
+  if (!movieTab) return;
+  await release();
+  await session.set({ candidate: movieTab });
 }
 
 function moviePort(port) {
@@ -163,9 +191,10 @@ api.action.onClicked.addListener(async (tab) => {
   if (media) await session.set({ candidate: tab.id });
   const put = media && { link: Media.url(media), title: pageTitle(tab.title) };
 
-  const roomTab = await getTab(room?.sender.tab.id);
+  const port = room ?? [...rooms.keys()].at(-1);
+  const roomTab = await getTab(port?.sender.tab.id);
   if (roomTab) {
-    if (put) post(room, { t: 'put', ...put });
+    if (put) post(port, { t: 'put', ...put });
     if (tab.id !== movieTab) await show(roomTab);
     return;
   }

@@ -13,21 +13,31 @@ let state = null; // the room, as the server last described it
 let me = null; // our member id, once in
 let token = ''; // gets our seat back after a dropped connection
 let entering = false;
+let ready = false; // the microphone step is done, so we can ask to come in
 let hasExtension = false;
 let watching = false; // pressed I'm in, and haven't left the movie
 let waitingPut = null; // from the toolbar button, before we've come in
+let asked = ''; // the link we last tried to put on
+
+let lastStatus = null; // what our player last said about itself
+
+// Remembering is a nicety: some browsers don't let a site keep anything.
+const memory = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch { /* next time they type it again */ } },
+};
 
 // Only this browser needs to know these.
 const settings = { friends: 1, movie: null, dip: true, faces: true };
-try { Object.assign(settings, JSON.parse(localStorage.getItem('backrow-settings'))); } catch { /* first visit */ }
-const saveSettings = () => localStorage.setItem('backrow-settings', JSON.stringify(settings));
+try { Object.assign(settings, JSON.parse(memory.get('backrow-settings'))); } catch { /* not ours */ }
+const saveSettings = () => memory.set('backrow-settings', JSON.stringify(settings));
 
 // ---- The parts ----
 
 const net = new Net({
   onOpen() {
     show('offline', false);
-    if (me) net.send({ t: 'enter', name: $('name').value, token });
+    if (me || ready) net.send({ t: 'enter', name: $('name').value, token });
   },
   onClose() { show('offline', !!me); },
   onMessage: fromServer,
@@ -37,6 +47,14 @@ const call = new Call({
   signal: (to, data) => net.send({ t: 'signal', to, data }),
   onChange: () => drawPeople(),
   onVoice: (id, stream) => voices.listen(id, stream),
+  // A microphone or camera was unplugged, or a microphone came back.
+  onDevice() {
+    if (!me) return;
+    noMic('Your microphone was disconnected. Plug one in and friends will hear you again.');
+    voices.listen(me, call.micStream);
+    sendAV();
+    draw();
+  },
 });
 
 const voices = new Voices(() => {
@@ -52,6 +70,11 @@ const faces = new Faces((m) => toMovie(m));
 function fromServer(m) {
   switch (m.t) {
     case 'state':
+      // The link has done its job once its title is on.
+      if (asked && m.media && (m.media.id !== state?.media?.id || m.media.service !== state.media.service)) {
+        if ($('link').value.trim() === asked) $('link').value = '';
+        asked = '';
+      }
       state = m;
       if (me) call.sync(m.members.map((p) => p.id));
       draw();
@@ -64,10 +87,13 @@ function fromServer(m) {
       if (again) voices.forget(me);
       me = m.you;
       token = m.token;
+      ready = false;
       call.begin(me, m.ice);
       voices.listen(me, call.micStream);
       sendAV();
       if (watching) net.send({ t: 'watch', on: true });
+      // It may have changed while we were away, and it isn't said twice.
+      if (watching && lastStatus) net.send(lastStatus);
       if (entering) comeIn();
       break;
     }
@@ -80,6 +106,8 @@ function fromServer(m) {
     case 'error':
       if (m.code === 'link') {
         text('link-error', 'That isn’t a Netflix or YouTube video link.');
+      } else if (m.code === 'already-on') {
+        text('link-error', watching ? 'That’s already on.' : 'That’s already on. Press I’m in to watch it.');
       } else {
         lobbyError(m.code === 'full' ? 'The room is full. Six people is the most it can hold.' : 'Type a name so friends know who you are.');
       }
@@ -99,7 +127,7 @@ function noteText({ name, what, at }) {
 
 // ---- Coming in and leaving ----
 
-$('name').value = localStorage.getItem('backrow-name') ?? '';
+$('name').value = memory.get('backrow-name') ?? '';
 
 $('enter').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -110,20 +138,28 @@ $('enter').addEventListener('submit', async (e) => {
   text('come-in', 'Connecting your microphone…');
   try {
     await voices.start(); // needs this click
-    show('no-mic', !(await call.openMic()));
   } catch (err) {
     console.warn('voices: can’t tell who is speaking', err);
   }
-  localStorage.setItem('backrow-name', $('name').value.trim());
+  await call.openMic();
+  noMic('Your browser didn’t allow the microphone. Allow it for this site, then come in again.');
+  memory.set('backrow-name', $('name').value.trim());
+  text('come-in', 'Coming in…');
+  ready = true; // if the connection is down, we ask as soon as it's back
   net.send({ t: 'enter', name: $('name').value });
 });
+
+function noMic(why) {
+  show('no-mic', !call.hasMic);
+  text('no-mic-why', why);
+}
 
 function comeIn() {
   entering = false;
   show('lobby', false);
   show('room', true);
   document.body.classList.add('grid-paper');
-  toExtension({ t: 'hello' });
+  greet();
   setTimeout(drawSetup, 1200); // time for the extension to answer
   if (waitingPut) {
     net.send({ t: 'put', ...waitingPut });
@@ -132,8 +168,21 @@ function comeIn() {
   draw();
 }
 
+// Back to the door, with the reason. That can happen to someone who was in:
+// their connection dropped, and the room filled up before it was back.
 function lobbyError(s) {
-  entering = false;
+  if (me) {
+    toExtension({ t: 'close' });
+    watching = false;
+    faces.close();
+    me = null;
+    token = '';
+    greet();
+    show('room', false);
+    show('lobby', true);
+    document.body.classList.remove('grid-paper');
+  }
+  entering = ready = false;
   call.end();
   voices.stop();
   $('come-in').disabled = false;
@@ -154,6 +203,9 @@ addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
 
 const toExtension = (m) => window.postMessage({ backrow: 'page', m }, location.origin);
 const toMovie = (m) => { if (watching) toExtension(m); };
+// Tells the extension this is a room, and whether we've come in: only then does
+// this tab lead the movie.
+const greet = () => toExtension({ t: 'hello', in: !!me, watching });
 
 window.addEventListener('message', (e) => {
   if (e.source !== window || e.origin !== location.origin || e.data?.backrow !== 'ext') return;
@@ -163,12 +215,20 @@ window.addEventListener('message', (e) => {
 function fromExtension(m) {
   switch (m.t) {
     case 'installed':
-      toExtension({ t: 'hello' });
+      greet();
+      break;
+    case 'gone': // removed, turned off or updated; a new one will answer
+      hasExtension = false;
+      watch(false);
+      greet();
+      draw();
+      if (me) setTimeout(drawSetup, 1200);
       break;
     case 'ext':
       hasExtension = true;
       drawSetup();
-      if (m.movie && me && !watching) watch(true); // we reloaded; the movie didn't
+      if (me && m.movie) watch(true); // we reloaded; the movie didn't
+      else if (me && m.was) watch(false); // the extension did, and let go of it
       draw();
       break;
     case 'put':
@@ -204,6 +264,7 @@ function fromExtension(m) {
       break;
     // What the person did in the player itself goes straight to the room.
     case 'play': case 'pause': case 'jump': case 'ended': case 'moved': case 'status': case 'title': case 'keep':
+      if (m.t === 'status') lastStatus = m;
       net.send(m);
       break;
   }
@@ -212,6 +273,7 @@ function fromExtension(m) {
 function watch(on) {
   if (watching === on) return;
   watching = on;
+  lastStatus = null;
   if (!on) faces.close();
   net.send({ t: 'watch', on });
   draw();
@@ -285,6 +347,7 @@ $('im-in').addEventListener('click', () => {
   if (!state?.media) return;
   toExtension({ t: 'open', service: state.media.service, id: state.media.id });
   problem('');
+  text('link-error', '');
   watch(true);
 });
 $('leave-movie').addEventListener('click', () => {
@@ -297,8 +360,8 @@ $('keep').addEventListener('click', () => net.send({ t: 'keep' }));
 $('put').addEventListener('submit', (e) => {
   e.preventDefault();
   text('link-error', '');
-  const link = $('link').value.trim();
-  if (link) net.send({ t: 'put', link });
+  asked = $('link').value.trim();
+  if (asked) net.send({ t: 'put', link: asked });
 });
 $('link').addEventListener('input', () => text('link-error', ''));
 
@@ -489,4 +552,4 @@ function drawSetup() {
   show('setup-other', !chrome && !safari);
 }
 
-toExtension({ t: 'hello' });
+greet();

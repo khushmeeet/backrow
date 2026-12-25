@@ -21,7 +21,7 @@ export class Voices {
     if (!stream || !this.#ctx) return;
     const entry = {};
     this.#nodes.set(id, entry);
-    await this.#ready;
+    try { await this.#ready; } catch { return; } // it never loaded; start() said so
     if (this.#nodes.get(id) !== entry) return; // they left meanwhile
     entry.source = this.#ctx.createMediaStreamSource(stream);
     entry.node = new AudioWorkletNode(this.#ctx, 'voice', { outputChannelCount: [1] });

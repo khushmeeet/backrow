@@ -6,6 +6,7 @@ export class Faces {
   #senders = new Map(); // member id -> RTCRtpSender
   #busy = false;
   #again = false;
+  #pictures = new Map();
 
   constructor(send) { this.send = send; }
 
@@ -16,6 +17,8 @@ export class Faces {
     const pc = new RTCPeerConnection();
     const gen = this.#gen;
     pc.onicecandidate = ({ candidate }) => { if (candidate) this.send({ t: 'faces', gen, candidate: candidate.toJSON() }); };
+    // Changing networks can take away the address the two tabs were using.
+    pc.onconnectionstatechange = () => { if (pc === this.#pc && pc.connectionState === 'failed') this.open(this.#pictures); };
     pc.onsignalingstatechange = () => { if (pc.signalingState === 'stable' && this.#again) this.#offer(); };
     this.#pc = pc;
     this.update(pictures);
@@ -23,6 +26,7 @@ export class Faces {
 
   // pictures: member id -> camera track
   update(pictures) {
+    this.#pictures = pictures;
     if (!this.#pc) return;
     let changed = false;
     for (const [id, sender] of this.#senders) {

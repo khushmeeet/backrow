@@ -6,14 +6,18 @@ export class Call {
   #camera = null;
   #ice = [];
   #volume = 1;
+  #lost = false; // the microphone was unplugged, and nothing has taken its place
+  #over = true; // not on a call
   me = '';
   muted = false;
 
   // signal(to, data) sends a note to a friend. onChange runs when a picture
   // comes or goes. onVoice(id, stream) runs when a friend's sound arrives, and
-  // with null when it's gone.
-  constructor({ signal, onChange, onVoice }) {
-    Object.assign(this, { signal, onChange, onVoice });
+  // with null when it's gone. onDevice runs when a microphone or camera goes, or
+  // comes back, by itself.
+  constructor({ signal, onChange, onVoice, onDevice }) {
+    Object.assign(this, { signal, onChange, onVoice, onDevice });
+    navigator.mediaDevices?.addEventListener('devicechange', () => { if (this.#lost) this.#replaceMic(); });
   }
 
   get hasMic() { return !!this.#mic; }
@@ -21,18 +25,47 @@ export class Call {
   get cameraTrack() { return this.#camera; }
 
   async openMic() {
+    this.#over = false;
+    if (!(await this.#findMic())) this.muted = true; // they can still listen
+    return this.hasMic;
+  }
+
+  async #findMic() {
     try {
       const s = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
-      this.#mic = s.getAudioTracks()[0];
-      this.#mic.enabled = !this.muted;
+      const mic = s.getAudioTracks()[0];
+      if (this.#over) { mic.stop(); return false; } // left while the browser was asking
+      mic.enabled = !this.muted;
+      mic.onended = () => this.#replaceMic(); // unplugged
+      this.#mic = mic;
       return true;
     } catch {
-      this.muted = true; // they can still listen
       return false;
     }
   }
+
+  // Goes on with another microphone if there is one, and otherwise when there is.
+  #replacing = false;
+  async #replaceMic() {
+    if (this.#over || this.#replacing) return;
+    this.#replacing = true;
+    this.#mic = null;
+    const found = await this.#findMic();
+    this.#replacing = false;
+    if (this.#over || (!found && this.#lost)) return;
+    if (found) {
+      if (this.#lost) this.setMuted(this.#wasMuted);
+      for (const p of this.#peers.values()) p.mic?.replaceTrack(this.#mic).catch(() => {});
+    } else {
+      this.#wasMuted = this.muted;
+      this.muted = true;
+    }
+    this.#lost = !found;
+    this.onDevice();
+  }
+  #wasMuted = false;
 
   setMuted(on) {
     this.muted = on || !this.#mic;
@@ -46,7 +79,7 @@ export class Call {
         video: { width: { ideal: 480 }, height: { ideal: 360 }, frameRate: { ideal: 24, max: 30 }, facingMode: 'user' },
       });
       this.#camera = s.getVideoTracks()[0];
-      this.#camera.onended = () => { this.setCamera(false).then(this.onChange); }; // unplugged
+      this.#camera.onended = () => { this.setCamera(false).then(() => this.onDevice()); }; // unplugged
     } else {
       this.#camera.stop();
       this.#camera = null;
@@ -74,7 +107,7 @@ export class Call {
 
   #add(id) {
     const pc = new RTCPeerConnection({ iceServers: this.#ice });
-    const p = { id, pc, audio: new Audio(), video: null, sender: null, polite: this.me < id, offering: false, ignoring: false, begun: false };
+    const p = { id, pc, audio: new Audio(), video: null, mic: null, sender: null, polite: this.me < id, offering: false, answered: false, ignoring: false, begun: false };
     p.audio.autoplay = true;
     p.audio.volume = this.#volume;
     this.#peers.set(id, p);
@@ -116,17 +149,26 @@ export class Call {
 
   #begin(p) {
     p.begun = true;
-    if (this.#mic) p.pc.addTrack(this.#mic, new MediaStream([this.#mic]));
-    else if (!p.polite) p.pc.addTransceiver('audio', { direction: 'recvonly' });
+    // With no microphone there's still a place for one, in case it turns up.
+    if (this.#mic) p.mic = p.pc.addTrack(this.#mic, new MediaStream([this.#mic]));
+    else if (!p.polite) p.mic = p.pc.addTransceiver('audio', { direction: this.#lost ? 'sendrecv' : 'recvonly' }).sender;
+    else if (this.#lost) p.mic = this.#place(p.pc);
     this.#sendCamera(p);
   }
 
   // Notes can get lost while someone reconnects, and networks change under a
-  // call. One end keeps trying until it's through.
+  // call. An offer nobody answered goes out again even when the call is up:
+  // until it's settled, no camera gets through from either end.
   #retry({ id, pc, polite }) {
-    if (polite || pc.connectionState === 'connected') return;
     if (pc.signalingState === 'have-local-offer') this.signal(id, { description: pc.localDescription });
-    else pc.restartIce();
+    else if (!polite && pc.connectionState !== 'connected') pc.restartIce();
+  }
+
+  // The answering end's side of the audio the other end offered.
+  #place(pc) {
+    const t = pc.getTransceivers().find((x) => x.receiver.track.kind === 'audio');
+    if (t) t.direction = 'sendrecv';
+    return t?.sender ?? null;
   }
 
   #sendCamera(p) {
@@ -150,10 +192,16 @@ export class Call {
     const { pc } = p;
     try {
       if (description) {
-        const clash = description.type === 'offer' && (p.offering || pc.signalingState !== 'stable');
+        // An answer still being taken in is as good as settled.
+        const clash = description.type === 'offer' && (p.offering || (pc.signalingState !== 'stable' && !p.answered));
         p.ignoring = !p.polite && clash;
         if (p.ignoring) return;
-        await pc.setRemoteDescription(description);
+        p.answered = description.type === 'answer';
+        try {
+          await pc.setRemoteDescription(description);
+        } finally {
+          p.answered = false;
+        }
         if (description.type === 'offer') {
           if (!p.begun) this.#begin(p);
           await pc.setLocalDescription();
@@ -189,6 +237,8 @@ export class Call {
   #dropAll() { for (const id of [...this.#peers.keys()]) this.#drop(id); }
 
   end() {
+    this.#over = true;
+    this.#lost = false;
     this.#dropAll();
     this.#mic?.stop();
     this.#camera?.stop();

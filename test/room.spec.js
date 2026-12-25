@@ -41,6 +41,35 @@ test('friends who come in at the same instant all get through', async ({ friend 
   }
 });
 
+// A note can vanish while someone's connection blinks. The call itself carries
+// on, so nothing else would show that a camera never made it across.
+test('cameras get through even when the notes about them are lost', async ({ friend }) => {
+  const both = await Promise.all([friend('Ana', { extension: false }), friend('Sam', { extension: false })]);
+  const lost = new Map();
+  for (const f of both) {
+    await f.room.routeWebSocket(/\/ws$/, (ws) => {
+      const server = ws.connectToServer();
+      ws.onMessage((m) => {
+        if (lost.get(f) === 0 && JSON.parse(m).data?.description?.type === 'offer') lost.set(f, 1);
+        else server.send(m);
+      });
+    });
+  }
+  const [ana, sam] = both;
+  await ana.comeIn();
+  await sam.comeIn();
+  for (const [f, other] of [[ana, 'Sam'], [sam, 'Ana']]) {
+    await expect(f.room.locator('.person', { hasText: other })).not.toContainText('Connecting');
+  }
+  for (const f of both) lost.set(f, 0);
+  await Promise.all(both.map((f) => f.room.getByRole('button', { name: 'Turn camera on' }).click()));
+  await expect.poll(() => [...lost.values()]).toEqual([1, 1]);
+  for (const [f, other] of [[ana, 'Sam'], [sam, 'Ana']]) {
+    const picture = f.room.locator('.person', { hasText: other }).locator('video');
+    await expect.poll(() => picture.evaluate((v) => v.videoWidth), { message: `${f.name} sees ${other}` }).toBeGreaterThan(0);
+  }
+});
+
 for (const [site, link] of [['YouTube', CLIP], ['Netflix', FILM]]) {
   test(`${site}: play, pause and jump reach everyone`, async ({ friend }) => {
     const [ana, sam] = await Promise.all([friend('Ana'), friend('Sam')]);
@@ -48,7 +77,11 @@ for (const [site, link] of [['YouTube', CLIP], ['Netflix', FILM]]) {
     await ana.put('not a link');
     await expect(ana.room.getByText('That isn’t a Netflix or YouTube')).toBeVisible();
     await ana.put(link);
+    await expect(ana.room.getByLabel('Put something on')).toHaveValue('');
+    await sam.put(link);
+    await expect(sam.room.getByText('That’s already on. Press I’m in to watch it.')).toBeVisible();
     await Promise.all([ana.watch(), sam.watch()]);
+    await expect(sam.room.locator('#link-error')).toBeHidden();
     await Promise.all([ana.paused(true), sam.paused(true)]);
 
     await sam.room.getByRole('button', { name: 'Play' }).click();
@@ -230,7 +263,8 @@ test('a video that won’t start without a click asks for one, and catches up', 
   for (const f of [ana, sam]) await f.room.getByRole('button', { name: 'I’m in' }).click();
   await expect(sam.room.locator('.person', { hasText: 'Ana' })).toContainText('Watching');
   await ana.room.getByRole('button', { name: 'Play' }).click();
-  await ana.overlay('.action', { hasText: 'Start watching' }).getByText('Start watching').click();
+  await expect.poll(() => !!ana.movie && !!sam.movie).toBe(true); // both tabs are open
+  await ana.overlay('.action').getByText('Start watching').click();
   await ana.paused(false);
   await sam.overlay('.action').getByText('Start watching').click();
   await sam.paused(false);
@@ -254,6 +288,31 @@ test('the toolbar button puts a video on and I’m in uses that tab', async ({ f
   await ana.watch();
   expect(ana.context.pages().length).toBe(before);
   await ana.paused(true);
+});
+
+// Anything can make the room describe itself again: someone mutes, a clock is
+// corrected. None of it may undo what a person just did in their player.
+test('a press in the player counts even while the room is busy', async ({ friend }) => {
+  const [ana, sam] = await Promise.all([friend('Ana'), friend('Sam')]);
+  await Promise.all([ana.comeIn(), sam.comeIn()]);
+  await ana.put(CLIP);
+  await Promise.all([ana.watch(), sam.watch()]);
+  await ana.room.getByRole('button', { name: 'Play' }).click();
+  await inStep(ana, sam);
+  await sam.room.evaluate(() => setInterval(() => document.querySelector('#movie-volume').dispatchEvent(new Event('input')), 20));
+  for (const press of ['pause', 'play', 'pause']) {
+    await sam.movie.waitForTimeout(1500);
+    await sam.movie.evaluate((what) => {
+      document.querySelector('video')[what]();
+      // Something else to look at, before the player's own event is out.
+      document.dispatchEvent(new CustomEvent('backrow:command', { detail: '{"t":"report"}' }));
+    }, press);
+    await ana.paused(press === 'pause');
+    await sam.paused(press === 'pause');
+  }
+  await sam.movie.waitForTimeout(1500);
+  await sam.standin('seek', 300);
+  await expect.poll(async () => Math.abs((await ana.player()).at - 300)).toBeLessThan(1);
 });
 
 test('survives the browser stopping the extension, and the room reloading', async ({ friend }) => {

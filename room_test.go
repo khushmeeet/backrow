@@ -144,6 +144,43 @@ func TestLateArrivalNeverHoldsUntilTheyLand(t *testing.T) {
 	c.isRunning(false)
 }
 
+func TestLateArrivalDuringAHoldNeverHolds(t *testing.T) {
+	c := newClock(t)
+	c.put(film, c.now)
+	c.watcher("Ana")
+	sam := c.watcher("Sam")
+	c.play(c.now)
+	c.status(sam, film.ID, blockAd, false, 0, c.now)
+	c.isRunning(false)
+	late := c.join("Late")
+	c.watch(late, true, c.now)
+	c.status(late, film.ID, blockAd, false, 0, c.now)
+	c.status(sam, film.ID, blockNone, true, 0, c.now)
+	c.isRunning(true)
+}
+
+func TestAnAdsLengthDoesNotMoveTheRoom(t *testing.T) {
+	c := newClock(t)
+	c.put(clip, c.now)
+	ana := c.watcher("Ana")
+	c.status(ana, clip.ID, blockNone, true, 3600, c.now)
+	c.jump(1200, c.now)
+	c.play(c.now)
+	c.wait(lead)
+	c.status(ana, clip.ID, blockAd, true, 15, c.now)
+	c.at(1200)
+	if p := c.places[clip.key()].Position; math.Abs(p-1200) > 0.01 {
+		t.Fatalf("the saved place = %.1f", p)
+	}
+	// Early on it can't be told apart, but the real length puts it right.
+	c.status(ana, clip.ID, blockNone, true, 0, c.now)
+	c.jump(3, c.now)
+	c.status(ana, clip.ID, blockNone, true, 15, c.now)
+	c.status(ana, clip.ID, blockNone, true, 3600, c.now)
+	c.wait(60 + lead)
+	c.at(63)
+}
+
 func TestLastWatcherLeavingPausesAndKeepsThePlace(t *testing.T) {
 	c := newClock(t)
 	c.put(film, c.now)

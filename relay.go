@@ -18,6 +18,10 @@ var directOnly = json.RawMessage(`[{"urls":["stun:stun.cloudflare.com:3478"]}]`)
 const (
 	relayTTL   = 24 * time.Hour
 	relayReuse = 6 * time.Hour // leaves 18 hours on any login we hand out
+	relayRetry = 30 * time.Second
+	// relaySpare is the least a login may have left when Cloudflare won't give
+	// us a new one: long enough for an evening.
+	relaySpare = 4 * time.Hour
 )
 
 // Relay gets short-lived logins for Cloudflare's TURN service, which carries
@@ -27,9 +31,10 @@ type Relay struct {
 	KeyID, Token string
 	base         string // for tests
 
-	mu   sync.Mutex
-	ice  json.RawMessage
-	from time.Time
+	mu     sync.Mutex
+	ice    json.RawMessage
+	from   time.Time
+	failed time.Time // when Cloudflare last didn't answer
 }
 
 func (t *Relay) ICE(ctx context.Context) json.RawMessage {
@@ -41,13 +46,21 @@ func (t *Relay) ICE(ctx context.Context) json.RawMessage {
 	if t.ice != nil && time.Since(t.from) < relayReuse {
 		return t.ice
 	}
-	ice, err := t.fetch(ctx)
-	if err != nil {
-		log.Printf("no relay, calls will be direct only: %v", err)
-		return directOnly
+	if time.Since(t.failed) > relayRetry { // or everyone coming in waits in turn
+		ice, err := t.fetch(ctx)
+		if err == nil {
+			t.ice, t.from = ice, time.Now()
+			return ice
+		}
+		log.Printf("no new relay login: %v", err)
+		if ctx.Err() == nil { // not just this one person leaving
+			t.failed = time.Now()
+		}
 	}
-	t.ice, t.from = ice, time.Now()
-	return ice
+	if t.ice != nil && time.Since(t.from) < relayTTL-relaySpare {
+		return t.ice
+	}
+	return directOnly
 }
 
 func (t *Relay) fetch(ctx context.Context) (json.RawMessage, error) {

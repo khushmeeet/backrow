@@ -43,7 +43,7 @@ type Member struct {
 	here    bool // false while their connection is down, for up to grace
 	block   string
 	ignored bool // someone pressed Keep playing; stays until they catch up
-	late    bool // joined a running movie and hasn't landed yet
+	late    bool // joined a movie already on its way and hasn't landed yet
 }
 
 func (m *Member) holds() bool {
@@ -199,7 +199,7 @@ func (r *Room) watch(m *Member, on bool, now time.Time) {
 		return
 	}
 	m.block, m.ignored = blockNone, false
-	m.late = on && r.running
+	m.late = on && r.playing
 	m.Watching = on
 	if !on && r.watchers() == 0 {
 		r.playing = false
@@ -224,7 +224,9 @@ func (r *Room) status(m *Member, id, block string, landed bool, duration float64
 	if landed {
 		m.late = false
 	}
-	if duration > 0 && duration < 1e6 {
+	// A title doesn't get shorter than where the group already is: that's an
+	// ad's length, and taking it would throw everyone back.
+	if duration > 0 && duration < 1e6 && (r.media.Duration == 0 || duration >= r.position(now)) {
 		r.media.Duration = duration
 	}
 	r.update(now)

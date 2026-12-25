@@ -26,6 +26,8 @@ type Hub struct {
 	room  *Room
 	conns map[*conn]bool
 	now   func() time.Time
+
+	patience time.Duration // how long one message may take to go out
 }
 
 type conn struct {
@@ -61,7 +63,7 @@ type inbound struct {
 type msg map[string]any
 
 func NewHub(store *Store, ice func(context.Context) json.RawMessage, title func(context.Context, Media) string) *Hub {
-	return &Hub{store: store, room: store.Room(), ice: ice, title: title, conns: map[*conn]bool{}, now: time.Now}
+	return &Hub{store: store, room: store.Room(), ice: ice, title: title, conns: map[*conn]bool{}, now: time.Now, patience: 10 * time.Second}
 }
 
 func (h *Hub) Serve(w http.ResponseWriter, r *http.Request) {
@@ -87,7 +89,7 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request) {
 	h.mu.Unlock()
 	defer h.gone(c)
 
-	go c.write(ctx)
+	go c.write(ctx, h.patience)
 	for {
 		_, data, err := ws.Read(ctx)
 		if err != nil {
@@ -97,35 +99,83 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request) {
 		if json.Unmarshal(data, &in) != nil {
 			continue
 		}
-		var ice json.RawMessage
 		if in.T == "enter" {
-			ice = h.ice(ctx) // may ask the relay's API, so not under the lock
+			h.enter(ctx, c, in)
+			continue
 		}
 		h.mu.Lock()
-		h.handle(c, in, ice)
+		h.handle(c, in)
 		h.mu.Unlock()
 	}
 }
 
-func (c *conn) write(ctx context.Context) {
+func (c *conn) write(ctx context.Context, patience time.Duration) {
 	defer c.cancel()
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()
+	// The clock starts when there's something to send, not while it's quiet.
+	send := func(f func(context.Context) error) error {
+		ctx, done := context.WithTimeout(ctx, patience)
+		defer done()
+		return f(ctx)
+	}
 	for {
-		wctx, done := context.WithTimeout(ctx, 10*time.Second)
 		var err error
 		select {
 		case <-ctx.Done():
+			return
 		case b := <-c.out:
-			err = c.ws.Write(wctx, websocket.MessageText, b)
+			err = send(func(ctx context.Context) error { return c.ws.Write(ctx, websocket.MessageText, b) })
 		case <-ping.C:
-			err = c.ws.Ping(wctx)
+			err = send(c.ws.Ping)
 		}
-		done()
-		if err != nil || ctx.Err() != nil {
+		if err != nil {
 			return
 		}
 	}
+}
+
+// enter lets someone in, or back into the seat they had.
+func (h *Hub) enter(ctx context.Context, c *conn, in inbound) {
+	h.mu.Lock()
+	if c.member != nil {
+		h.mu.Unlock()
+		return
+	}
+	// A seat is only kept for a moment, so it's theirs again before anything slow.
+	m := h.room.resume(in.Token, h.now())
+	if m != nil {
+		for old := range h.conns { // the connection this one replaces
+			if old.member == m {
+				old.member = nil
+				old.cancel()
+			}
+		}
+		c.member = m
+		h.changed()
+	}
+	h.mu.Unlock()
+
+	ice := h.ice(ctx) // may ask the relay's API, so not under the lock
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if m == nil {
+		var err error
+		if m, err = h.room.enter(rand.Text()[:10], rand.Text(), in.Name); err != nil {
+			code := "name"
+			if err == errFull {
+				code = "full"
+			}
+			h.send(c, msg{"t": "error", "code": code})
+			return
+		}
+		c.member = m
+	} else if c.member != m {
+		return // a newer connection took the seat meanwhile
+	}
+	h.send(c, msg{"t": "welcome", "you": m.ID, "token": m.token, "ice": ice})
+	h.changed()
 }
 
 // The rest runs with h.mu held.
@@ -160,16 +210,12 @@ func (h *Hub) note(by *Member, what string, at float64) {
 	}
 }
 
-func (h *Hub) handle(c *conn, in inbound, ice json.RawMessage) {
+func (h *Hub) handle(c *conn, in inbound) {
 	now := h.now()
 	r := h.room
 
-	switch in.T {
-	case "time":
+	if in.T == "time" {
 		h.send(c, msg{"t": "time", "c": in.C, "s": now.UnixMilli()})
-		return
-	case "enter":
-		h.enter(c, in, ice)
 		return
 	}
 	m := c.member
@@ -194,6 +240,8 @@ func (h *Hub) handle(c *conn, in inbound, ice json.RawMessage) {
 		if r.put(media, now) {
 			h.note(m, "put", 0)
 			h.nameTitle(media)
+		} else {
+			h.send(c, msg{"t": "error", "code": "already-on"})
 		}
 	case "moved":
 		media, ok := validMedia(in.Service, in.ID)
@@ -241,35 +289,6 @@ func (h *Hub) handle(c *conn, in inbound, ice json.RawMessage) {
 	default:
 		return
 	}
-	h.changed()
-}
-
-func (h *Hub) enter(c *conn, in inbound, ice json.RawMessage) {
-	if c.member != nil {
-		return
-	}
-	now := h.now()
-	m := h.room.resume(in.Token, now)
-	if m != nil {
-		for old := range h.conns { // the connection this one replaces
-			if old.member == m {
-				old.member = nil
-				old.cancel()
-			}
-		}
-	} else {
-		var err error
-		if m, err = h.room.enter(rand.Text()[:10], rand.Text(), in.Name); err != nil {
-			code := "name"
-			if err == errFull {
-				code = "full"
-			}
-			h.send(c, msg{"t": "error", "code": code})
-			return
-		}
-	}
-	c.member = m
-	h.send(c, msg{"t": "welcome", "you": m.ID, "token": m.token, "ice": ice})
 	h.changed()
 }
 

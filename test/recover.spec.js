@@ -1,0 +1,271 @@
+// When something goes away and comes back: a tab, a connection, a device, the
+// extension itself. Everyone should end up where they'd expect.
+import { test, expect, inStep } from './friends.js';
+
+const CLIP = 'https://youtu.be/aaaaaaaaaaa';
+const FILM = 'https://www.netflix.com/watch/80000001';
+const button = (f, name) => f.room.getByRole('button', { name });
+
+// Two friends watching, with the movie paused at the start.
+async function watching(friend, link = CLIP, before = () => {}) {
+  const [ana, sam] = await Promise.all([friend('Ana'), friend('Sam')]);
+  await before(ana, sam);
+  await Promise.all([ana.comeIn(), sam.comeIn()]);
+  await ana.put(link);
+  await Promise.all([ana.watch(), sam.watch()]);
+  return [ana, sam];
+}
+
+// Stands between a page and the server, so the connection can be cut and kept cut.
+async function line(f) {
+  const l = { up: true, live: null, drop: () => false };
+  await f.room.routeWebSocket(/\/ws$/, (ws) => {
+    if (!l.up) { ws.close(); return; }
+    const server = ws.connectToServer();
+    ws.onMessage((m) => { if (!l.drop(JSON.parse(m))) server.send(m); });
+    l.live = ws;
+  });
+  l.cut = async () => { l.up = false; await l.live.close(); };
+  l.mend = () => { l.up = true; };
+  return l;
+}
+
+test('an ad’s own length never moves the room', async ({ friend }) => {
+  const [ana, sam] = await watching(friend);
+  await expect(ana.room.locator('#time-end')).toHaveText('10:00');
+  await ana.room.locator('#seek').fill('300');
+  await button(ana, 'Play').click();
+  await inStep(ana, sam);
+  for (let i = 0; i < 3; i++) {
+    await sam.movie.waitForTimeout(700);
+    await sam.standin('adBreak', true, 100 + i * 50); // the page says so a little late
+    await expect(ana.room.locator('#on-status')).toContainText(/Holding at 5:/);
+    await ana.room.waitForTimeout(700);
+    await expect(ana.room.locator('#time-end')).toHaveText('10:00');
+    await sam.standin('adBreak', false);
+    await expect(ana.room.locator('#on-status')).toContainText(/Playing · 5:/);
+  }
+  await inStep(ana, sam);
+});
+
+test('an ad that never started asks for a click', async ({ friend }) => {
+  const [ana, sam] = await watching(friend);
+  await sam.standin('ad', true);
+  await button(ana, 'Play').click();
+  await sam.paused(false); // asked to start, and it does
+  // This browser won't start it without a click.
+  await sam.movie.evaluate(() => { const v = document.querySelector('video'); v.play = () => Promise.reject(new Error('NotAllowedError')); v.pause(); });
+  await expect(sam.overlay('.action').getByText('Start watching')).toBeVisible();
+});
+
+test('putting the previous episode back on works', async ({ friend }) => {
+  const [ana, sam] = await watching(friend, FILM);
+  await button(ana, 'Play').click();
+  await inStep(ana, sam);
+  await ana.movie.waitForTimeout(1000);
+  await ana.standin('go', '80000002');
+  await expect.poll(() => sam.movie.url()).toContain('80000002');
+  await inStep(ana, sam);
+  await sam.put(FILM);
+  await expect.poll(() => ana.movie.url()).toContain('80000001');
+  await expect.poll(() => sam.movie.url()).toContain('80000001');
+  await ana.room.waitForTimeout(2000);
+  expect(ana.movie.url()).toContain('80000001');
+});
+
+test('Netflix: Play after the end starts over', async ({ friend }) => {
+  const ana = await friend('Ana');
+  await ana.comeIn();
+  await ana.put(FILM);
+  await ana.watch();
+  await ana.standin('go', '80000005', { length: 20 });
+  await expect(ana.room.locator('#time-end')).toHaveText('0:20');
+  await button(ana, 'Play').click();
+  await ana.paused(false);
+  await ana.room.waitForTimeout(1500);
+  await ana.standin('seek', 18);
+  await expect.poll(() => ana.movie.evaluate(() => document.querySelector('video').ended)).toBe(true);
+  await expect(button(ana, 'Play')).toBeVisible();
+  await button(ana, 'Play').click();
+  await expect.poll(() => ana.player().then((p) => !p.paused && p.at > 0.5 && p.at < 10)).toBe(true);
+});
+
+test('a player that’s ready again while offline doesn’t hold the room', async ({ friend }) => {
+  let l;
+  const [ana, sam] = await watching(friend, CLIP, async (a, s) => { l = await line(s); });
+  await button(ana, 'Play').click();
+  await inStep(ana, sam);
+  await expect.poll(() => sam.player().then((p) => p.at)).toBeLessThan(20); // not where YouTube left off
+  await sam.standin('stall', true);
+  await expect(ana.room.locator('#hold')).toContainText('Waiting for Sam');
+  await l.cut();
+  await sam.standin('stall', false);
+  await sam.movie.waitForTimeout(1500);
+  l.mend();
+  await expect(sam.room.locator('#offline')).toBeHidden();
+  await expect(ana.room.locator('#hold')).toBeHidden();
+  await inStep(ana, sam);
+});
+
+test('coming in while the connection is down works once it’s back', async ({ friend }) => {
+  const sam = await friend('Sam', { extension: false });
+  const l = await line(sam);
+  await sam.room.goto(sam.server.room);
+  await expect(sam.room.getByText('Nobody’s here yet')).toBeVisible();
+  await l.cut();
+  await sam.room.getByLabel('Your name').fill('Sam');
+  await button(sam, 'Come in').click();
+  await sam.room.waitForTimeout(1500);
+  l.mend();
+  await expect(sam.room.locator('#room')).toBeVisible();
+});
+
+test('a room that filled up meanwhile says so, and lets you try again', async ({ friend }) => {
+  const [ana, sam] = await Promise.all([friend('Ana', { extension: false }), friend('Sam', { extension: false })]);
+  await sam.room.routeWebSocket(/\/ws$/, (ws) => {
+    const server = ws.connectToServer();
+    ws.onMessage((m) => server.send(m));
+    sam.reply = (m) => ws.send(JSON.stringify(m));
+  });
+  await Promise.all([ana.comeIn(), sam.comeIn()]);
+  sam.reply({ t: 'error', code: 'full' }); // what the server answers someone who lost their seat
+  await expect(sam.room.locator('#lobby-error')).toContainText('The room is full');
+  await expect(sam.room.locator('#room')).toBeHidden();
+  await expect(button(sam, 'Come in')).toBeEnabled();
+});
+
+test('closing the room tab lets go of the movie, and coming back picks it up', async ({ friend }) => {
+  const [ana, sam] = await watching(friend);
+  const before = sam.context.pages().length;
+  await sam.room.close();
+  await expect(sam.movie.locator('backrow-overlay')).toHaveCount(0);
+  sam.room = await sam.context.newPage();
+  await sam.comeIn();
+  await expect(button(sam, 'I’m in')).toBeVisible();
+  await sam.watch();
+  expect(sam.context.pages().length).toBe(before); // the same tab
+  await button(ana, 'Play').click();
+  await sam.paused(false);
+});
+
+test('a second room tab doesn’t take the movie until you come in from it', async ({ friend }) => {
+  const [ana, sam] = await watching(friend);
+  const first = sam.room;
+  const extra = await sam.context.newPage();
+  await extra.goto(sam.server.room);
+  await expect(extra.getByText('are here')).toBeVisible();
+  await extra.waitForTimeout(500);
+  await extra.close();
+  await first.waitForTimeout(3500);
+  await button(ana, 'Play').click();
+  await sam.paused(false);
+
+  // Coming in from it moves the movie there, and closing it moves it back.
+  sam.room = await sam.context.newPage();
+  await sam.comeIn();
+  await expect(button(sam, 'Leave the movie')).toBeVisible();
+  await expect(first.getByRole('button', { name: 'I’m in' })).toBeVisible();
+  await sam.room.close();
+  sam.room = first;
+  await expect(button(sam, 'Leave the movie')).toBeVisible();
+  await ana.room.waitForTimeout(3500);
+  await button(ana, 'Pause').click();
+  await sam.paused(true);
+});
+
+test('the extension reloading during a movie is noticed, and I’m in works again', async ({ friend }) => {
+  const [ana, sam] = await watching(friend);
+  // Chrome turns an unpacked extension off on reload unless this is on, as it is
+  // for anyone who loaded one.
+  const settings = await sam.context.newPage();
+  await settings.goto('chrome://extensions');
+  await settings.evaluate(() => chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true }));
+  await settings.close();
+  await sam.context.serviceWorkers()[0].evaluate(() => chrome.runtime.reload()).catch(() => {});
+  await expect(button(sam, 'I’m in')).toBeVisible();
+  await expect(ana.room.locator('.person', { hasText: 'Sam' })).not.toContainText('Watching');
+  await expect(button(sam, 'I’m in')).toBeEnabled();
+  await button(sam, 'I’m in').click();
+  await button(ana, 'Play').click();
+  await expect.poll(() => Promise.all(sam.context.pages().filter((p) => /youtube/.test(p.url()))
+    .map((p) => p.evaluate(() => !!document.querySelector('backrow-overlay') && !document.querySelector('video').paused)))).toContain(true);
+});
+
+test('unplugged devices are noticed by everyone', async ({ friend }) => {
+  const [ana, sam] = await Promise.all([friend('Ana', { extension: false }), friend('Sam', { talking: true, extension: false })]);
+  await sam.room.addInitScript(() => {
+    const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    window.tracks = {};
+    navigator.mediaDevices.getUserMedia = async (c) => {
+      if (window.noDevices) throw new DOMException('none', 'NotFoundError');
+      const s = await real(c);
+      for (const t of s.getTracks()) window.tracks[t.kind] = t;
+      return s;
+    };
+    window.unplug = (kind) => { window.tracks[kind].stop(); window.tracks[kind].dispatchEvent(new Event('ended')); };
+  });
+  await Promise.all([ana.comeIn(), sam.comeIn()]);
+  const seen = ana.room.locator('.person', { hasText: 'Sam' });
+  await button(sam, 'Turn camera on').click();
+  await expect.poll(() => seen.locator('video').evaluate((v) => v.videoWidth)).toBeGreaterThan(0);
+
+  await sam.room.evaluate(() => window.unplug('video'));
+  await expect(seen.locator('video')).toBeHidden();
+  await expect(button(sam, 'Turn camera on')).toBeVisible();
+
+  await expect(ana.room.locator('.person.speaking', { hasText: 'Sam' })).toBeVisible();
+  await sam.room.evaluate(() => { window.noDevices = true; window.unplug('audio'); });
+  await expect(sam.room.locator('#no-mic')).toContainText('Your microphone was disconnected');
+  await expect(seen).toContainText('Muted');
+  await expect(ana.room.locator('.person.speaking', { hasText: 'Sam' })).toHaveCount(0);
+
+  await sam.room.evaluate(() => { window.noDevices = false; navigator.mediaDevices.dispatchEvent(new Event('devicechange')); });
+  await expect(sam.room.locator('#no-mic')).toBeHidden();
+  await expect(seen).not.toContainText('Muted');
+  await expect(ana.room.locator('.person.speaking', { hasText: 'Sam' })).toBeVisible();
+});
+
+test('without the speaking detector, or anywhere to keep settings, the call still works', async ({ friend }) => {
+  const [ana, sam] = await Promise.all([friend('Ana', { extension: false }), friend('Sam', { talking: true, extension: false })]);
+  await sam.room.route('**/voice-worklet.js', (r) => r.abort());
+  await sam.room.addInitScript(() => Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('blocked', 'SecurityError'); } }));
+  await Promise.all([ana.comeIn(), sam.comeIn()]);
+  await expect(sam.room.locator('#no-mic')).toBeHidden();
+  await expect(ana.room.locator('.person.speaking', { hasText: 'Sam' })).toBeVisible();
+});
+
+test('faces come back when the way between the two tabs breaks', async ({ friend }) => {
+  const [ana, sam] = await watching(friend, CLIP, (a, s) => s.room.addInitScript(() => {
+    const R = window.RTCPeerConnection;
+    window.pcs = [];
+    window.RTCPeerConnection = class extends R { constructor(c) { super(c); if (!c) window.pcs.push(this); } }; // the one between tabs asks for no servers
+  }));
+  await button(ana, 'Turn camera on').click();
+  const face = sam.overlay('.face video');
+  await expect(face).toHaveClass('live');
+  await sam.room.evaluate(() => {
+    const pc = window.pcs.at(-1);
+    pc.close();
+    Object.defineProperty(pc, 'connectionState', { value: 'failed' });
+    pc.dispatchEvent(new Event('connectionstatechange'));
+  });
+  await expect.poll(() => sam.room.evaluate(() => window.pcs.at(-1).connectionState)).toBe('connected');
+  await expect(face).toHaveClass('live');
+  const at = await face.evaluate((v) => v.currentTime);
+  await expect.poll(() => face.evaluate((v) => v.currentTime)).toBeGreaterThan(at + 0.5);
+});
+
+test('after a volume slider, the keyboard goes back to the player', async ({ friend }) => {
+  const ana = await friend('Ana');
+  await ana.comeIn();
+  await ana.put(CLIP);
+  await ana.watch();
+  await ana.movie.evaluate(() => { window.keys = []; addEventListener('keydown', (e) => window.keys.push(e.code)); });
+  await ana.reach();
+  await ana.overlay('input').nth(1).click();
+  await ana.movie.mouse.move(300, 300);
+  await expect(ana.overlay('input').nth(1)).not.toBeFocused();
+  await ana.movie.keyboard.press('Space');
+  expect(await ana.movie.evaluate(() => window.keys)).toEqual(['Space']);
+  await expect.poll(() => ana.overlay('.dock').evaluate((d) => getComputedStyle(d).opacity)).toBe('0');
+});

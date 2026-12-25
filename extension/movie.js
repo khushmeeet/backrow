@@ -19,7 +19,7 @@
   let timer = 0;
   let view = null; // the room, as the room tab last described it
   let sent = ''; // the title this tab was sent to
-  let site = { ad: false, skew: 0, title: '' };
+  let site = { ad: false, skew: 0, title: '', length: 0 };
   let overlay = null;
 
   const send = (m) => { try { port?.postMessage(m); } catch { /* reconnecting */ } };
@@ -27,7 +27,7 @@
   document.addEventListener('backrow:player', (e) => {
     const s = JSON.parse(e.detail);
     if (site.ad && !s.ad) adUntil = Date.now() + 2000;
-    site = { ad: !!s.ad, skew: Number(s.skew) || 0, title: String(s.title || '') };
+    site = { ad: !!s.ad, skew: Number(s.skew) || 0, title: String(s.title || ''), length: Number(s.length) || 0 };
     if (active) tick();
   });
 
@@ -45,7 +45,7 @@
 
   function receive(m) {
     if (m.t === 'hello') {
-      sent = m.sent || '';
+      sent = been ? '' : m.sent || '';
       send({ t: 'movie' });
     } else if (m.t === 'room') {
       send({ t: 'movie' }); // the room tab is back after a reload
@@ -54,12 +54,14 @@
     } else if (m.t === 'view') {
       const before = view;
       view = m;
-      waitUntil = 0;
       if (!Media.same(before?.media, m.media)) newTitle();
-      if (!before || before.running !== m.running || before.position !== m.position) seekAfter = 0;
+      // The same room described again isn't its answer to what we told it.
+      if (!before || before.playing !== m.playing || before.running !== m.running || before.position !== m.position) waitUntil = seekAfter = 0;
       if (volume === null || !before || before.settings.movie !== m.settings.movie) volume = m.settings.movie;
       overlay.render(m);
       tick();
+      // Everyone starts at the same moment, not at our next look.
+      if (m.running && m.at > Date.now()) setTimeout(tick, m.at - Date.now());
     } else if (m.t === 'voice') {
       overlay.voice(m.ids);
       dip(m.friend && view?.settings.dip);
@@ -73,6 +75,7 @@
   function begin() {
     if (active) return;
     active = true;
+    been = false;
     view = null;
     overlay = Overlay.create({ send, play: startByHand });
     connect();
@@ -99,6 +102,7 @@
 
   let arrived = ''; // the room's title, once this tab has been on it
   let arrivedAt = 0;
+  let been = false; // on any of the room's titles, since we were put in this page
   let goAt = 0; // when to follow the room to its title
   let awayFrom = 0; // since when this tab has been on no title at all
   let movedTo = ''; // a move we've told the room about
@@ -110,6 +114,7 @@
 
   function newTitle() {
     movedTo = '';
+    waitUntil = 0;
     lastStatus = '';
     landed = false;
     settledAt = Infinity;
@@ -130,6 +135,8 @@
     if (Media.same(here, want)) {
       if (!arrived) arrivedAt = now;
       arrived = Media.key(want);
+      been = true;
+      sent = ''; // it did its job; the same title later on is someone's choice
       awayFrom = 0;
       return true;
     }
@@ -185,6 +192,8 @@
   let stallFrom = 0;
   let adUntil = 0;
   let waitUntil = 0; // told the room something; don't correct until it answers
+  let seenPaused; // whether it was paused when we last looked
+  let looking = 0; // presses and jumps we're making sure of; don't correct those either
   let seekAfter = 0; // when we may jump again
   let nudging = false;
   let playFrom = 0; // since when we've been asking it to play
@@ -192,7 +201,10 @@
 
   const findVideo = () => document.querySelector('video[data-backrow="movie"]');
   const position = () => video.currentTime + site.skew;
-  const settled = () => Date.now() > settledAt && Date.now() > adUntil && !site.ad;
+  // The player has just been given something else to play, and may be about to
+  // say it's an ad. Nothing it does now is the title's doing, or the person's.
+  const swapping = () => Number.isFinite(video?.duration) && !site.length;
+  const settled = () => Date.now() > settledAt && Date.now() > adUntil && !site.ad && !swapping();
 
   function target() {
     if (!view.running) return view.position;
@@ -208,6 +220,7 @@
       v?.addEventListener(type, fn);
     }
     video = v;
+    seenPaused = v?.paused;
     stallFrom = 0;
   }
 
@@ -222,14 +235,24 @@
   }
 
   function report(block) {
-    const duration = Number.isFinite(video.duration) && !site.ad ? Math.round(video.duration) : 0;
-    const s = { t: 'status', id: view.media.id, block, landed, duration };
+    const s = { t: 'status', id: view.media.id, block, landed, duration: site.ad ? 0 : site.length };
     const key = JSON.stringify(s);
     if (key !== lastStatus) { lastStatus = key; send(s); }
   }
 
+  let ticking = false;
   function tick() {
-    if (!active) return;
+    if (!active || ticking) return;
+    ticking = true;
+    try {
+      command('look'); // answers at once: is this an ad now?
+      look();
+    } finally {
+      ticking = false;
+    }
+  }
+
+  function look() {
     overlay.check();
     if (!view?.media || !onTitle()) { attach(null); return; }
     attach(findVideo());
@@ -241,7 +264,12 @@
       // Leave an ad alone; it has to play for this to end.
       setRate(1);
       report('ad');
-      overlay.blocked(false);
+      if (video.paused && view.playing) { // it was never allowed to start
+        start(now);
+      } else {
+        playFrom = 0;
+        overlay.blocked(false);
+      }
       return;
     }
     if (video.readyState === 0) {
@@ -249,6 +277,8 @@
       if (view.running && now >= waitUntil) start(now);
       return;
     }
+
+    if (swapping()) return;
 
     const nearEnd = Number.isFinite(video.duration) && video.duration - video.currentTime < 0.7;
     if (!video.ended && !nearEnd && (video.seeking || video.readyState < 3)) {
@@ -260,7 +290,9 @@
     }
     applyVolume();
 
-    if (now < waitUntil) return;
+    // A player stops a moment before its event says so. Don't get in between.
+    if (video.paused !== seenPaused) onPlayPause();
+    if (looking || now < waitUntil) return;
     if (view.running && !finished) keepUp(now);
     else holdStill(now);
   }
@@ -280,8 +312,17 @@
   }
 
   function keepUp(now) {
-    if (now < view.at) return; // the start is a beat away
-    if (video.ended) return;
+    // The start is a beat away. A hidden tab's timers can miss it by a second or
+    // more, and a beat early is easier to make up.
+    if (now < view.at && !(document.hidden && video.paused)) return;
+    if (video.ended) {
+      // The room has started it over, or gone back: this player has to be moved.
+      if (target() < video.duration + site.skew - 2 && now > seekAfter) {
+        seekAfter = now + 3000;
+        act('seek', target() + 0.2);
+      }
+      return;
+    }
     if (video.paused) { start(now); return; }
     playFrom = 0;
     overlay.blocked(false);
@@ -316,7 +357,9 @@
   function land(now) {
     if (landed) return;
     landed = true;
-    settledAt = now + 800; // sites restore their own position a moment after loading
+    // Sites restore their own position a moment after loading. Part of that
+    // moment has gone by already, waiting for the length to hold still.
+    settledAt = now + 550;
     report('');
   }
 
@@ -336,34 +379,40 @@
 
   // ---- What the person at this player does ----
 
-  let playTimer = 0;
+  let playTimer = null;
   function onPlayPause() {
+    seenPaused = video.paused;
     if (!view?.media || !settled() || (finished && video.paused)) return;
     if (video.paused === !view.running) return; // as the room has it
     const what = video.paused ? 'pause' : 'play';
     if (Date.now() - last[what] < 700) return; // that was us
-    waitUntil = Date.now() + 400;
-    clearTimeout(playTimer);
     // Players flicker between the two while seeking or loading. Look again.
-    playTimer = setTimeout(() => {
+    playTimer = lookAgain(playTimer, 120, () => {
       if (!video || !settled() || video.ended || video.paused !== (what === 'pause')) return;
       if (what === 'pause' && view.running && video.readyState >= 3) tell({ t: 'pause' });
       if (what === 'play' && !view.playing) tell({ t: 'play' });
-    }, 120);
+    });
   }
 
-  let seekTimer = 0;
+  // Hidden tabs run timers late and in bunches, so correcting waits for the
+  // look itself and not for a time.
+  function lookAgain(timer, ms, look) {
+    if (timer) { clearTimeout(timer.id); looking -= timer.on; }
+    const t = { on: 1 };
+    looking++;
+    t.id = setTimeout(() => { looking -= t.on; t.on = 0; look(); }, ms);
+    return t;
+  }
+
+  let seekTimer = null;
   function onSeeking() {
     if (!view?.media || !settled()) return;
     if (Date.now() - last.seek < 1500 && Math.abs(position() - last.to) < 3) return; // that was us
-    waitUntil = Date.now() + 1500;
-    clearTimeout(seekTimer);
     // Dragging along the bar is many jumps. Send where it stops.
-    seekTimer = setTimeout(() => {
+    seekTimer = lookAgain(seekTimer, 300, () => {
       if (!video || !settled()) return;
       if (Math.abs(position() - target()) > (view.running ? 1 : 0.3)) tell({ t: 'jump', at: position() });
-      else waitUntil = 0;
-    }, 300);
+    });
   }
 
   function tell(m) {
@@ -374,11 +423,11 @@
   // YouTube starts another video when one ends. Stopping just short of the end
   // means that never begins.
   function onTime() {
-    if (view?.media?.service !== 'youtube' || !view.running || site.ad || !landed || finished) return;
+    if (view?.media?.service !== 'youtube' || !view.running || site.ad || swapping() || !landed || finished) return;
     if (Number.isFinite(video.duration) && video.duration - video.currentTime < 0.5) onEnd();
   }
   function onEnd() {
-    if (!view?.media || site.ad || !landed || finished) return;
+    if (!view?.media || site.ad || swapping() || !landed || finished) return;
     finished = true;
     if (!video.paused) act('pause');
     send({ t: 'ended', id: view.media.id });

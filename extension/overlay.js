@@ -135,6 +135,11 @@ globalThis.BackrowOverlay ??= (() => {
     const slider = (key) => el('input', {
       type: 'range', min: 0, max: 1, step: 0.01,
       oninput: (e) => send({ t: 'set', [key]: Number(e.target.value) }),
+      // After the mouse lets go, the keyboard belongs to the player again.
+      onpointerdown: (e) => {
+        const s = e.target;
+        window.addEventListener('pointerup', () => setTimeout(() => s.blur()), { once: true, capture: true });
+      },
     });
     const friends = slider('friends');
     const movie = slider('movie');

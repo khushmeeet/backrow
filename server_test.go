@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -111,7 +112,15 @@ func TestARoomOverTheWire(t *testing.T) {
 		media, _ := m["media"].(map[string]any)
 		return media != nil && media["title"] == "Looked up"
 	})
+	ana.send(msg{"t": "put", "link": "https://www.youtube.com/watch?v=aaaaaaaaaaa"})
+	if e := ana.kind("error"); e["code"] != "already-on" {
+		t.Fatalf("putting on what's already on: %v", e)
+	}
 	sam.send(msg{"t": "watch", "on": true})
+	ana.until("Sam watching", func(m map[string]any) bool {
+		members, _ := m["members"].([]any)
+		return slices.ContainsFunc(members, func(p any) bool { return p.(map[string]any)["watching"] == true })
+	})
 	ana.send(msg{"t": "play"}) // Ana isn't watching, but anyone can press play
 	sam.until("playing", func(m map[string]any) bool { return m["running"] == true })
 
@@ -147,6 +156,62 @@ func TestARoomOverTheWire(t *testing.T) {
 	}
 }
 
+func TestAQuietConnectionStaysOpen(t *testing.T) {
+	s := newServer(t)
+	s.hub.patience = 50 * time.Millisecond
+	ana := s.dial()
+	ana.enter("Ana")
+	time.Sleep(4 * s.hub.patience)
+	ana.send(msg{"t": "put", "link": "nonsense"})
+	if e := ana.kind("error"); e["code"] != "link" {
+		t.Fatalf("error = %v", e)
+	}
+}
+
+// Someone back in time keeps their seat, however slow the relay is.
+func TestASlowRelayDoesNotCostTheSeat(t *testing.T) {
+	s := newServer(t)
+	sam := s.dial()
+	you := sam.enter("Sam")
+	sam.CloseNow()
+
+	slow := make(chan struct{})
+	s.hub.mu.Lock()
+	s.hub.ice = func(context.Context) json.RawMessage { <-slow; return directOnly }
+	s.hub.mu.Unlock()
+	back := s.dial()
+	back.send(msg{"t": "enter", "name": "Sam", "token": you["token"]})
+	back.until("the seat", func(m map[string]any) bool {
+		members, _ := m["members"].([]any)
+		return len(members) == 1 && members[0].(map[string]any)["here"] == true
+	})
+	close(slow)
+	if w := back.kind("welcome"); w["you"] != you["you"] {
+		t.Fatalf("came back as someone else: %v", w)
+	}
+}
+
+func TestRoomAddressIsWrittenAsBrowsersDo(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://Backrow.Party":      "https://backrow.party",
+		"https://backrow.party:443":  "https://backrow.party",
+		"http://localhost:80":        "http://localhost",
+		"http://localhost:8080":      "http://localhost:8080",
+		"https://backrow.party:8443": "https://backrow.party:8443",
+	} {
+		u, err := parseRoom(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := u.Scheme + "://" + u.Host; got != want {
+			t.Errorf("%s = %s, want %s", in, got, want)
+		}
+	}
+	if _, err := parseRoom("backrow.party"); err == nil {
+		t.Error("took an address with no https")
+	}
+}
+
 func TestTheLinkIsTheKey(t *testing.T) {
 	s := newServer(t)
 	get := func(u string) *http.Response {
@@ -160,7 +225,10 @@ func TestTheLinkIsTheKey(t *testing.T) {
 	if r := get(s.room); r.StatusCode != 200 || r.Header.Get("Referrer-Policy") != "no-referrer" {
 		t.Fatalf("room: %s %v", r.Status, r.Header)
 	}
-	for _, p := range []string{"/r/wrong", "/r/wrong/ws", "/r/wrong/backrow-chrome.zip", "/r/", "/r/" + s.store.Key() + "/backrow-opera.zip", "/static/room.html"} {
+	if r := get(s.room + "/"); r.StatusCode != 200 {
+		t.Errorf("the link with a slash after it: %s", r.Status)
+	}
+	for _, p := range []string{"/r/wrong", "/r/wrong/", "/r/wrong/ws", "/r/wrong/backrow-chrome.zip", "/r/", "/r/" + s.store.Key() + "/backrow-opera.zip", "/static/room.html"} {
 		if r := get(s.http.URL + p); r.StatusCode != 404 {
 			t.Errorf("%s: %s, want 404", p, r.Status)
 		}
@@ -268,6 +336,15 @@ func TestRelay(t *testing.T) {
 		t.Fatalf("asked %d times, want 1", calls)
 	}
 	fail = true
+	r.from = time.Now().Add(-relayReuse - time.Hour)
+	for range 2 { // it can't be renewed, but it still works
+		if got := string(r.ICE(t.Context())); !strings.Contains(got, "turn:x") {
+			t.Fatalf("with a login still good: %s", got)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("asked %d times, want 2: a failure is remembered for a moment", calls)
+	}
 	if got := (&Relay{KeyID: "id", Token: "secret", base: api.URL}).ICE(t.Context()); string(got) != string(directOnly) {
 		t.Fatalf("with the relay down: %s", got)
 	}

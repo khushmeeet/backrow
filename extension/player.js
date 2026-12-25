@@ -57,11 +57,22 @@
 
   const site = /(^|\.)netflix\.com$/.test(location.hostname) ? netflix : youtube;
   let last = '';
+  let length = { is: 0, since: 0 };
+
+  // The title's length, once it has held still for a moment: an ad has a length
+  // too, and can begin a little before the page says it's an ad.
+  function lengthOf(v, ad) {
+    const is = v && !ad && Number.isFinite(v.duration) ? Math.round(v.duration) : 0;
+    if (Math.abs(is - length.is) > 2) length.since = Date.now(); // sites round it off as they load
+    length.is = is;
+    return Date.now() - length.since >= 250 ? is : 0;
+  }
 
   function report() {
     const v = site.video();
     if (v) v.dataset.backrow = 'movie'; // how movie.js finds the same one
-    const now = JSON.stringify({ ad: site.ad(), skew: v ? site.skew(v) : 0, title: site.title() });
+    const ad = site.ad();
+    const now = JSON.stringify({ ad, skew: v ? site.skew(v) : 0, title: site.title(), length: lengthOf(v, ad) });
     if (now === last) return;
     last = now;
     document.dispatchEvent(new CustomEvent('backrow:player', { detail: now }));
@@ -74,6 +85,7 @@
       report();
       return;
     }
+    if (t === 'look') return report();
     const v = site.video();
     if (!v) return;
     if (t === 'play' || t === 'pause') site[t](v);

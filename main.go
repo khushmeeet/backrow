@@ -50,9 +50,9 @@ func run() error {
 	}
 	flag.Parse()
 
-	room, err := url.Parse(*public)
-	if err != nil || room.Host == "" || (room.Scheme != "http" && room.Scheme != "https") {
-		return fmt.Errorf("-url %q isn't an address like https://backrow.party", *public)
+	room, err := parseRoom(*public)
+	if err != nil {
+		return err
 	}
 
 	switch flag.Arg(0) {
@@ -105,6 +105,18 @@ func run() error {
 	return nil
 }
 
+// parseRoom reads the room's public address and writes it the way browsers do,
+// because the extension compares the two.
+func parseRoom(s string) (*url.URL, error) {
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, fmt.Errorf("-url %q isn't an address like https://backrow.party", s)
+	}
+	u.Host = strings.ToLower(u.Host)
+	u.Host = strings.TrimSuffix(u.Host, map[string]string{"http": ":80", "https": ":443"}[u.Scheme])
+	return u, nil
+}
+
 func routes(key string, room *url.URL, hub *Hub) http.Handler {
 	mux := http.NewServeMux()
 
@@ -119,6 +131,7 @@ func routes(key string, room *url.URL, hub *Hub) http.Handler {
 		}
 	}
 	mux.HandleFunc("GET /r/{key}", keyed(page("room.html", http.StatusOK)))
+	mux.HandleFunc("GET /r/{key}/{$}", keyed(page("room.html", http.StatusOK)))
 	mux.HandleFunc("GET /r/{key}/ws", keyed(hub.Serve))
 	mux.HandleFunc("GET /r/{key}/{file}", keyed(func(w http.ResponseWriter, r *http.Request) {
 		browser, ok := strings.CutPrefix(strings.TrimSuffix(r.PathValue("file"), ".zip"), "backrow-")
