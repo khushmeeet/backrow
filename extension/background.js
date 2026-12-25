@@ -1,0 +1,190 @@
+// Connects the two tabs: the room and the movie. It passes messages between
+// them, opens the movie, and puts the movie script in that one tab only.
+if (typeof importScripts === 'function') importScripts('config.js', 'media.js');
+
+const api = globalThis.browser ?? globalThis.chrome;
+const Media = globalThis.BackrowMedia;
+const ROOM = globalThis.BACKROW_ROOM;
+
+let room = null; // port to the room tab
+let movie = null; // port to the movie tab
+
+// The browser can stop this script whenever it's quiet, so what has to outlast
+// that lives in session storage:
+//   movieTab  the one tab Backrow acts in
+//   sent      the title that tab was last sent to
+//   candidate a tab where the toolbar button was pressed, reused by "I'm in"
+//   pending   a link waiting for the room to open
+const session = {
+  get: () => api.storage.session.get(['movieTab', 'sent', 'candidate', 'pending']),
+  set: (values) => api.storage.session.set(values),
+};
+
+const post = (port, m) => { try { port?.postMessage(m); } catch { /* its tab just went away */ } };
+const isRoom = (url) => { try { return new URL(url).origin === ROOM; } catch { return false; } };
+const getTab = async (id) => { try { return id ? await api.tabs.get(id) : null; } catch { return null; } };
+
+async function show(tab) {
+  await api.tabs.update(tab.id, { active: true });
+  await api.windows?.update(tab.windowId, { focused: true });
+}
+
+api.runtime.onConnect.addListener((port) => {
+  if (port.name === 'room' && isRoom(port.sender?.url)) roomPort(port);
+  else if (port.name === 'movie') moviePort(port);
+  else port.disconnect();
+});
+
+function roomPort(port) {
+  port.onMessage.addListener(async (m) => {
+    if (m.t === 'ping') return;
+    if (m.t === 'hello') {
+      room = port;
+      api.storage.local.set({ roomUrl: port.sender.url });
+      const { movieTab, pending } = await session.get();
+      post(port, { t: 'ext', movie: !!(await getTab(movieTab)) });
+      if (pending) {
+        await session.set({ pending: null });
+        post(port, { t: 'put', ...pending });
+      }
+      post(movie, { t: 'room' });
+      return;
+    }
+    if (port !== room) return; // a second room tab; the newest one leads
+    if (m.t === 'open') open(m);
+    else if (m.t === 'close') release();
+    else post(movie, m);
+  });
+  port.onDisconnect.addListener(() => {
+    if (room !== port) return;
+    room = null;
+    // A reload brings it straight back. Otherwise give the movie tab its
+    // player back.
+    setTimeout(() => { if (!room) post(movie, { t: 'bye' }); }, 3000);
+  });
+}
+
+function moviePort(port) {
+  // Only the one tab we opened may speak to the room.
+  const allowed = session.get().then(({ movieTab, sent }) => {
+    if (port.sender?.tab?.id !== movieTab) {
+      port.disconnect();
+      return false;
+    }
+    movie = port;
+    post(port, { t: 'hello', sent });
+    return true;
+  });
+  port.onMessage.addListener(async (m) => {
+    if (m.t === 'ping' || !(await allowed)) return;
+    if (m.t === 'go') {
+      go(m);
+    } else if (m.t === 'show-room') {
+      const tab = await getTab(room?.sender.tab.id);
+      if (tab) show(tab);
+    } else {
+      post(room, m);
+      if (m.t === 'left') release();
+    }
+  });
+  port.onDisconnect.addListener(() => { if (movie === port) movie = null; });
+}
+
+// "I'm in": use the tab that already has the title, or the movie tab, or a new one.
+async function open(m) {
+  if (!Media.valid(m)) return;
+  const site = m.service === 'youtube' ? 'https://www.youtube.com/*' : 'https://www.netflix.com/*';
+  if (!(await api.permissions.contains({ origins: [site] }))) post(room, { t: 'no-access', service: m.service });
+
+  const { movieTab, candidate } = await session.get();
+  const fits = (t) => t?.url && Media.same(Media.parse(t.url), m) && Media.isPlayer(t.url);
+  const old = await getTab(movieTab);
+  const picked = await getTab(candidate);
+  const ready = fits(old) ? old : fits(picked) ? picked : null;
+  if (ready) {
+    await session.set({ movieTab: ready.id, sent: Media.key(m), candidate: null });
+    await show(ready);
+    await inject(ready.id).catch(() => {}); // if it's still loading, onUpdated does it
+    return;
+  }
+  const url = Media.url(m);
+  const tab = old ? await api.tabs.update(old.id, { url }) : await api.tabs.create({ url, active: true });
+  await session.set({ movieTab: tab.id, sent: Media.key(m), candidate: null });
+  await show(tab); // onUpdated puts the script in as the page loads
+}
+
+// The room moved to another title: take the movie tab there.
+async function go(m) {
+  const { movieTab } = await session.get();
+  if (!Media.valid(m) || !movieTab) return;
+  await session.set({ sent: Media.key(m) });
+  await api.tabs.update(movieTab, { url: Media.url(m) });
+}
+
+async function release() {
+  post(movie, { t: 'bye' });
+  await session.set({ movieTab: null, sent: null });
+}
+
+async function inject(tabId) {
+  const target = { tabId };
+  await api.scripting.executeScript({ target, files: ['player.js'], world: 'MAIN', injectImmediately: true });
+  await api.scripting.executeScript({ target, files: ['media.js', 'overlay.js', 'movie.js'], injectImmediately: true });
+}
+
+api.tabs.onUpdated.addListener(async (tabId, info, tab) => {
+  if (!info.status) return;
+  const { movieTab } = await session.get();
+  if (tabId !== movieTab) return;
+  try {
+    await inject(tabId);
+  } catch {
+    // Not a page we can reach. Once it has loaded, that means they went
+    // somewhere else in this tab, or the browser hasn't been given leave.
+    if (info.status === 'complete') {
+      post(room, { t: 'left' });
+      release();
+    }
+  }
+});
+
+api.tabs.onRemoved.addListener(async (tabId) => {
+  const { movieTab } = await session.get();
+  if (tabId !== movieTab) return;
+  post(room, { t: 'left' });
+  movie = null;
+  await session.set({ movieTab: null, sent: null });
+});
+
+// The toolbar button: put this page's video on. Anywhere else, go to the room.
+api.action.onClicked.addListener(async (tab) => {
+  const { movieTab } = await session.get();
+  const media = Media.parse(tab.url || '');
+  if (media) await session.set({ candidate: tab.id });
+  const put = media && { link: Media.url(media), title: pageTitle(tab.title) };
+
+  const roomTab = await getTab(room?.sender.tab.id);
+  if (roomTab) {
+    if (put) post(room, { t: 'put', ...put });
+    if (tab.id !== movieTab) await show(roomTab);
+    return;
+  }
+  if (put) await session.set({ pending: put });
+  const { roomUrl } = await api.storage.local.get('roomUrl');
+  await api.tabs.create({ url: isRoom(roomUrl) ? roomUrl : ROOM });
+});
+
+function pageTitle(t = '') {
+  t = t.replace(/^\(\d+\)\s*/, '').replace(/ - YouTube$/, '').replace(/ [|-] Netflix.*$/, '').trim();
+  return /^(YouTube|Netflix)$/i.test(t) ? '' : t;
+}
+
+// A room that was already open when the extension was installed gets connected
+// without a reload.
+api.runtime.onInstalled.addListener(async () => {
+  const u = new URL(ROOM);
+  const tabs = await api.tabs.query({ url: `${u.protocol}//${u.hostname}/*` });
+  for (const t of tabs) {
+    api.scripting.executeScript({ target: { tabId: t.id }, files: ['config.js', 'room.js'] }).catch(() => {});
+  }
+});

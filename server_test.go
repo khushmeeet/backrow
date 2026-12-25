@@ -1,0 +1,274 @@
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+)
+
+type server struct {
+	t     *testing.T
+	http  *httptest.Server
+	hub   *Hub
+	store *Store
+	room  string
+}
+
+func newServer(t *testing.T) *server {
+	t.Helper()
+	store, err := OpenStore(filepath.Join(t.TempDir(), "room.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := NewHub(store, new(Relay).ICE, func(context.Context, Media) string { return "Looked up" })
+	public, _ := url.Parse("https://backrow.party")
+	hub.Origin = public.Host
+	s := &server{t: t, hub: hub, store: store, http: httptest.NewServer(routes(store.Key(), public, hub))}
+	s.room = s.http.URL + "/r/" + store.Key()
+	t.Cleanup(s.http.Close)
+	return s
+}
+
+type client struct {
+	*websocket.Conn
+	t   *testing.T
+	ctx context.Context
+}
+
+func (s *server) dial() *client {
+	s.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	s.t.Cleanup(cancel)
+	ws, _, err := websocket.Dial(ctx, s.room+"/ws", nil)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.t.Cleanup(func() { ws.CloseNow() })
+	return &client{ws, s.t, ctx}
+}
+
+func (c *client) send(m msg) {
+	c.t.Helper()
+	if err := wsjson.Write(c.ctx, c.Conn, m); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// until reads messages until one fits.
+func (c *client) until(what string, fits func(map[string]any) bool) map[string]any {
+	c.t.Helper()
+	for {
+		var m map[string]any
+		if err := wsjson.Read(c.ctx, c.Conn, &m); err != nil {
+			c.t.Fatalf("waiting for %s: %v", what, err)
+		}
+		if fits(m) {
+			return m
+		}
+	}
+}
+
+func (c *client) kind(t string) map[string]any {
+	c.t.Helper()
+	return c.until(t, func(m map[string]any) bool { return m["t"] == t })
+}
+
+func (c *client) enter(name string) map[string]any {
+	c.t.Helper()
+	c.send(msg{"t": "enter", "name": name})
+	return c.kind("welcome")
+}
+
+func TestARoomOverTheWire(t *testing.T) {
+	s := newServer(t)
+	ana, sam := s.dial(), s.dial()
+
+	ana.send(msg{"t": "put", "link": "https://youtu.be/aaaaaaaaaaa"}) // hasn't come in: ignored
+	ana.enter("  Ana   B ")
+	you := sam.enter("Sam")
+
+	ana.send(msg{"t": "put", "link": "nonsense"})
+	if e := ana.kind("error"); e["code"] != "link" {
+		t.Fatalf("error = %v", e)
+	}
+	ana.send(msg{"t": "put", "link": "https://youtu.be/aaaaaaaaaaa"})
+	sam.until("the looked-up title", func(m map[string]any) bool {
+		media, _ := m["media"].(map[string]any)
+		return media != nil && media["title"] == "Looked up"
+	})
+	sam.send(msg{"t": "watch", "on": true})
+	ana.send(msg{"t": "play"}) // Ana isn't watching, but anyone can press play
+	sam.until("playing", func(m map[string]any) bool { return m["running"] == true })
+
+	ana.send(msg{"t": "signal", "to": you["you"], "data": msg{"hi": 1}})
+	if m := sam.kind("signal"); m["data"].(map[string]any)["hi"] != 1.0 {
+		t.Fatalf("signal = %v", m)
+	}
+
+	// A dropped connection gets the same seat back, still watching.
+	sam.CloseNow()
+	back := s.dial()
+	back.send(msg{"t": "enter", "name": "Sam", "token": you["token"]})
+	if w := back.kind("welcome"); w["you"] != you["you"] {
+		t.Fatalf("came back as someone else: %v", w)
+	}
+	st := back.kind("state")
+	if n := len(st["members"].([]any)); n != 2 || st["running"] != true {
+		t.Fatalf("after coming back: %v", st)
+	}
+
+	// Closing the last watcher's seat keeps the place, in the file too.
+	back.send(msg{"t": "leave"})
+	ana.until("paused", func(m map[string]any) bool { return m["t"] == "state" && m["playing"] == false })
+	if err := s.store.Save(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := OpenStore(s.store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Key() != s.store.Key() || again.Room().media.Title != "Looked up" {
+		t.Fatalf("after a restart: key %q, media %+v", again.Key(), again.Room().media)
+	}
+}
+
+func TestTheLinkIsTheKey(t *testing.T) {
+	s := newServer(t)
+	get := func(u string) *http.Response {
+		res, err := http.Get(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res
+	}
+	if r := get(s.room); r.StatusCode != 200 || r.Header.Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("room: %s %v", r.Status, r.Header)
+	}
+	for _, p := range []string{"/r/wrong", "/r/wrong/ws", "/r/wrong/backrow-chrome.zip", "/r/", "/r/" + s.store.Key() + "/backrow-opera.zip", "/static/room.html"} {
+		if r := get(s.http.URL + p); r.StatusCode != 404 {
+			t.Errorf("%s: %s, want 404", p, r.Status)
+		}
+	}
+	// Another site's page can't use a link it has somehow learned.
+	_, _, err := websocket.Dial(t.Context(), s.room+"/ws", &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {"https://evil.example"}}})
+	if err == nil {
+		t.Error("another site's page got a connection")
+	}
+	ws, _, err := websocket.Dial(t.Context(), s.room+"/ws", &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {"https://backrow.party"}}})
+	if err != nil {
+		t.Fatalf("the room's own page, through a proxy: %v", err)
+	}
+	ws.CloseNow()
+}
+
+func TestExtensionPackages(t *testing.T) {
+	s := newServer(t)
+	for _, browser := range []string{"chrome", "safari"} {
+		res, err := http.Get(s.room + "/backrow-" + browser + ".zip")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		z, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := func(name string) string {
+			f, err := z.Open(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			b, _ := io.ReadAll(f)
+			return string(b)
+		}
+		var m struct {
+			Hosts      []string       `json:"host_permissions"`
+			Background map[string]any `json:"background"`
+			Icons      map[string]string
+		}
+		if err := json.Unmarshal([]byte(read("manifest.json")), &m); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(m.Hosts, " "); got != "https://*.netflix.com/* https://*.youtube.com/* https://backrow.party/*" {
+			t.Errorf("%s can reach %s", browser, got)
+		}
+		if _, worker := m.Background["service_worker"]; worker != (browser == "chrome") {
+			t.Errorf("%s background = %v", browser, m.Background)
+		}
+		// Safari lists what Chrome's worker imports for itself.
+		if browser == "safari" {
+			imports := regexp.MustCompile(`importScripts\(([^)]*)\)`).FindStringSubmatch(read("background.js"))[1]
+			want := strings.ReplaceAll(imports, "'", "") + ", background.js"
+			got := strings.Trim(strings.ReplaceAll(fmt.Sprint(m.Background["scripts"]), " ", ", "), "[]")
+			if got != want {
+				t.Errorf("Safari loads %q in the background, Chrome %q", got, want)
+			}
+		}
+		for _, f := range m.Icons {
+			read(f)
+		}
+		if !strings.Contains(read("config.js"), `"https://backrow.party"`) {
+			t.Errorf("%s config.js = %s", browser, read("config.js"))
+		}
+	}
+}
+
+func TestDamagedFileIsNotReplaced(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "room.json")
+	if err := os.WriteFile(p, []byte(`{"key":"abc`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenStore(p); err == nil {
+		t.Fatal("opened a damaged file, which would change the room's link")
+	}
+}
+
+func TestRelay(t *testing.T) {
+	calls := 0
+	fail := false
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if fail {
+			w.WriteHeader(500)
+			return
+		}
+		if r.URL.Path != "/v1/turn/keys/id/credentials/generate-ice-servers" || r.Header.Get("Authorization") != "Bearer secret" {
+			t.Errorf("asked %s with %q", r.URL.Path, r.Header.Get("Authorization"))
+		}
+		w.WriteHeader(201)
+		io.WriteString(w, `{"iceServers":[{"urls":["turn:x"],"username":"u","credential":"c"}]}`)
+	}))
+	defer api.Close()
+
+	r := &Relay{KeyID: "id", Token: "secret", base: api.URL}
+	for range 2 {
+		if got := string(r.ICE(t.Context())); !strings.Contains(got, "turn:x") {
+			t.Fatalf("ICE = %s", got)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("asked %d times, want 1", calls)
+	}
+	fail = true
+	if got := (&Relay{KeyID: "id", Token: "secret", base: api.URL}).ICE(t.Context()); string(got) != string(directOnly) {
+		t.Fatalf("with the relay down: %s", got)
+	}
+}
