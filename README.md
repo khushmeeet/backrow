@@ -66,3 +66,5 @@ npm run check:youtube     # two browsers on the real youtube.com
 ```
 
 `npm test` runs against stand-ins for Netflix and YouTube (`test/standin.js`). They play through MediaSource like the real sites, but they can't tell you when a real site changes.
+
+GitHub runs the first two on every pull request to `main` ([`test.yml`](.github/workflows/test.yml)).
