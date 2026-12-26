@@ -128,6 +128,38 @@ test('friends whose clocks are wrong still play in step', async ({ friend }) => 
   await expect(ana.room.locator('#on-status')).toContainText('Playing · 5:');
 });
 
+// Chrome doesn't announce a friend's picture if our own camera is added while
+// their offer is being taken in.
+test('cameras turned on at the same moment both get through', async ({ friend }) => {
+  const [ana, sam] = await Promise.all([friend('Ana', { extension: false }), friend('Sam', { extension: false })]);
+  await sam.room.addInitScript(() => {
+    const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async (c) => {
+      const s = await real(c);
+      if (c.video) await new Promise((ok) => { window.cameraReady = ok; });
+      return s;
+    };
+    const Real = window.RTCPeerConnection;
+    window.RTCPeerConnection = class extends Real {
+      setRemoteDescription(d) {
+        const done = super.setRemoteDescription(d);
+        if (d.type === 'offer' && d.sdp.includes('m=video')) window.cameraReady();
+        return done;
+      }
+    };
+  });
+  await Promise.all([ana.comeIn(), sam.comeIn()]);
+  for (const f of [ana, sam]) await expect(f.room.locator('.person')).toHaveCount(2);
+  for (const f of [ana, sam]) await expect(f.room.locator('#people')).not.toContainText('Connecting');
+  await sam.room.getByRole('button', { name: 'Turn camera on' }).click();
+  await expect.poll(() => sam.room.evaluate(() => !!window.cameraReady)).toBe(true);
+  await ana.room.getByRole('button', { name: 'Turn camera on' }).click();
+  for (const [f, other] of [[ana, 'Sam'], [sam, 'Ana']]) {
+    const picture = f.room.locator('.person', { hasText: other }).locator('video');
+    await expect.poll(() => picture.evaluate((v) => v.videoWidth), { message: `${f.name} sees ${other}` }).toBeGreaterThan(0);
+  }
+});
+
 test('a call gets through when only the relay can carry it, and cameras leave room for the movie', async ({ friend, relay }) => {
   const [ana, sam] = await Promise.all([friend('Ana', { talking: true, extension: false }), friend('Sam', { extension: false })]);
   for (const f of [ana, sam]) {

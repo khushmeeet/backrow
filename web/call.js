@@ -137,8 +137,7 @@ export class Call {
         p.audio.play().catch(() => {});
         this.onVoice(id, s);
       } else {
-        p.video = track;
-        track.onmute = track.onunmute = () => this.onChange();
+        this.#picture(p, track);
       }
       this.onChange();
     };
@@ -207,12 +206,24 @@ export class Call {
           await pc.setLocalDescription();
           this.signal(from, { description: pc.localDescription });
         }
+        // Chrome doesn't announce their camera if ours was added while their
+        // offer was being taken in, so look for it as well.
+        const t = pc.getTransceivers().find((x) => x.receiver.track.kind === 'video' && /recv/.test(x.currentDirection));
+        if (t && t.receiver.track !== p.video) {
+          this.#picture(p, t.receiver.track);
+          this.onChange();
+        }
       } else if (candidate) {
         await pc.addIceCandidate(candidate).catch((e) => { if (!p.ignoring) throw e; });
       }
     } catch (e) {
       console.warn('call: note from a friend failed', e);
     }
+  }
+
+  #picture(p, track) {
+    p.video = track;
+    track.onmute = track.onunmute = () => this.onChange();
   }
 
   // pictureOf is the camera track to show for someone, ours included.
