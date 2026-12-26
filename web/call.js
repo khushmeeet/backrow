@@ -1,3 +1,11 @@
+// The routes a description has in it: those found by the time it was sent.
+function routesIn({ sdp }) {
+  return sdp.split(/^(?=m=)/m).slice(1).flatMap((part) => {
+    const sdpMid = /^a=mid:(\S+)/m.exec(part)?.[1];
+    return [...part.matchAll(/^a=(candidate:.*?)\r?$/gm)].map(([, candidate]) => ({ candidate, sdpMid }));
+  });
+}
+
 // The call: one direct, encrypted connection to each friend. The server only
 // passes along the notes that set them up.
 export class Call {
@@ -107,7 +115,7 @@ export class Call {
 
   #add(id) {
     const pc = new RTCPeerConnection({ iceServers: this.#ice });
-    const p = { id, pc, audio: new Audio(), video: null, mic: null, sender: null, polite: this.me < id, offering: false, answered: false, ignoring: false, begun: false, asked: 0, heard: 0, answer: null };
+    const p = { id, pc, audio: new Audio(), video: null, mic: null, sender: null, polite: this.me < id, offering: false, answered: false, ignoring: false, begun: false, asked: '', heard: '', replied: false };
     p.audio.autoplay = true;
     p.audio.volume = this.#volume;
     this.#peers.set(id, p);
@@ -118,7 +126,7 @@ export class Call {
     pc.onnegotiationneeded = async () => {
       try {
         p.offering = true;
-        const n = ++p.asked;
+        const n = p.asked = crypto.randomUUID();
         await pc.setLocalDescription();
         this.signal(id, { description: pc.localDescription, n });
       } catch (e) {
@@ -186,9 +194,9 @@ export class Call {
     }
   }
 
-  // Offers are numbered, and an answer has its offer's number. One that was only
-  // slow to be answered may arrive twice, and must get the same answer: a new
-  // one could hold a camera the other end, already settled, would never see.
+  // Every offer has a name of its own, and its answer carries it. One that was
+  // only slow to be answered may arrive twice, and must get the same answer: a
+  // new one could hold a camera the other end, already settled, would never see.
   async receive(from, { description, candidate, n }) {
     const p = this.#peers.get(from);
     if (!p) return;
@@ -201,11 +209,13 @@ export class Call {
         if (p.ignoring) return;
         if (description.type === 'offer') {
           if (n && n === p.heard) {
-            if (p.answer) this.signal(from, { description: p.answer, n });
+            // The routes sent since, theirs and ours, may be what got lost.
+            if (p.replied) this.signal(from, { description: pc.currentLocalDescription, n });
+            for (const c of routesIn(description)) await pc.addIceCandidate(c);
             return;
           }
           p.heard = n;
-          p.answer = null;
+          p.replied = false;
         } else if (n && (n !== p.asked || p.answered || pc.signalingState !== 'have-local-offer')) {
           return;
         }
@@ -218,8 +228,8 @@ export class Call {
         if (description.type === 'offer') {
           if (!p.begun) this.#begin(p);
           await pc.setLocalDescription();
-          p.answer = pc.localDescription;
-          this.signal(from, { description: p.answer, n });
+          p.replied = true;
+          this.signal(from, { description: pc.localDescription, n });
         }
         // Chrome doesn't announce their camera if ours was added while their
         // offer was being taken in, so look for it as well.
@@ -232,7 +242,7 @@ export class Call {
         await pc.addIceCandidate(candidate).catch((e) => { if (!p.ignoring) throw e; });
       }
     } catch (e) {
-      if (description?.type === 'offer') p.heard = 0; // take it in when it comes again
+      if (description?.type === 'offer') p.heard = ''; // take it in when it comes again
       console.warn('call: note from a friend failed', e);
     }
   }

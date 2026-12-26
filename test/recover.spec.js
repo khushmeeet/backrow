@@ -153,6 +153,47 @@ test('the server crashing during a movie costs seconds, not the evening', async 
   expect((await ana.player()).at).toBeGreaterThan(300);
 });
 
+// After a restart everyone has a new seat. The room is described before a page
+// is told which is its own, and it mustn't call anyone as who it used to be.
+test('nobody calls friends from a seat they no longer have', async ({ friend, server }) => {
+  const [ana, sam] = await Promise.all([friend('Ana', { extension: false }), friend('Sam', { extension: false })]);
+  let held = null; // Sam's welcome, until he has seen Ana back in the room
+  let early = 0;
+  let crashed = false;
+  await sam.room.routeWebSocket(/\/ws$/, (ws) => {
+    const s = ws.connectToServer();
+    held = null;
+    ws.onMessage((data) => {
+      if (held && JSON.parse(data).t === 'signal') early++;
+      s.send(data);
+    });
+    s.onMessage((data) => {
+      const m = JSON.parse(data);
+      if (m.t === 'welcome' && crashed) { held = data; return; }
+      ws.send(data);
+      if (m.t === 'welcome') sam.id = m.you;
+      if (m.t === 'state' && held && m.members.some((p) => p.name === 'Ana')) {
+        sam.sawAna = m.members.find((p) => p.name === 'Ana').id;
+        const welcome = held;
+        setTimeout(() => { if (held !== welcome) return; held = null; sam.was = sam.id; sam.id = JSON.parse(welcome).you; ws.send(welcome); }, 700);
+      }
+    });
+  });
+  await Promise.all([ana.comeIn(), sam.comeIn()]);
+  crashed = true;
+  // Only one end makes the first offer, by their ids. Go on until it was Sam's to make.
+  do {
+    sam.was = null;
+    await server.crash();
+    await expect.poll(() => sam.was).not.toBeNull();
+    for (const f of [ana, sam]) {
+      await expect(f.room.locator('.person')).toHaveCount(2);
+      await expect(f.room.locator('#people')).not.toContainText(/onnecting/);
+    }
+  } while (sam.was < sam.sawAna);
+  expect(early, 'calls made before Sam had a seat').toBe(0);
+});
+
 test('a room that filled up meanwhile says so, and lets you try again', async ({ friend }) => {
   const [ana, sam] = await Promise.all([friend('Ana', { extension: false }), friend('Sam', { extension: false })]);
   await sam.room.routeWebSocket(/\/ws$/, (ws) => {

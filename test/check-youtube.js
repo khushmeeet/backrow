@@ -17,7 +17,7 @@ const dir = mkdtempSync(path.join(tmpdir(), 'backrow-real-'));
 const args = ['-addr', 'localhost:8799', '-url', 'http://localhost:8799', '-data', path.join(dir, 'room.json')];
 const ext = path.join(dir, 'backrow-chrome');
 const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
-let friends = [];
+const friends = [];
 let proc;
 
 async function open(name, room) {
@@ -27,6 +27,7 @@ async function open(name, room) {
       `--use-file-for-fake-audio-capture=${path.resolve('test/.tmp/silence.wav')}`, '--allow-loopback-in-peer-connection', '--mute-audio'],
   });
   const f = { name, c, r: await c.newPage(), movie: () => c.pages().find((p) => /youtube/.test(p.url())) };
+  friends.push(f); // from here on it has to be closed, whatever happens
   await f.r.goto(room);
   await f.r.getByLabel('Your name').fill(name);
   await f.r.getByRole('button', { name: 'Come in' }).click();
@@ -69,8 +70,8 @@ try {
     proc.on('error', fail);
     proc.on('exit', () => fail(new Error('the server stopped: is something else on port 8799?')));
   });
-  friends = [await open('Ana', room), await open('Sam', room)];
-  const [ana, sam] = friends;
+  const ana = await open('Ana', room);
+  const sam = await open('Sam', room);
   await ana.r.getByLabel('Put something on').fill(`https://www.youtube.com/watch?v=${VIDEO}`);
   await ana.r.getByRole('button', { name: 'Put it on' }).click();
   for (const f of friends) await f.r.getByRole('button', { name: 'I’m in' }).click();
