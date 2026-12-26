@@ -175,6 +175,12 @@ test('YouTube: another video moves everyone, and the end stops instead of autopl
   await Promise.all([ana.comeIn(), sam.comeIn()]);
   await ana.put(CLIP);
   await Promise.all([ana.watch(), sam.watch()]);
+  // YouTube starts partway in, so back at the start means Backrow has this tab.
+  // A click before then is undone as the tab being on the wrong video.
+  await expect.poll(() => ana.movie.evaluate(() => {
+    const v = document.querySelector('video');
+    return v.played.length > 0 && v.paused && v.currentTime < 1;
+  })).toBe(true);
   await ana.movie.locator('#next').click();
   await expect.poll(() => sam.movie.url()).toContain('bbbbbbbbbbb');
   await Promise.all([ana.paused(false), sam.paused(false)]);

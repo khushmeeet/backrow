@@ -159,5 +159,7 @@ export async function apart(a, b) {
   const [x, y] = await Promise.all([a.player(), b.player()]);
   return Math.abs((x.at - x.now / 1000) - (y.at - y.now / 1000));
 }
-export const inStep = (a, b) => expect.poll(() => apart(a, b), { message: 'seconds apart', timeout: 15_000 }).toBeLessThan(0.15);
+// Each player may be 0.12 s off the room before it's corrected (NUDGE in movie.js),
+// so two can stay 0.24 s apart, one ahead and one behind.
+export const inStep = (a, b) => expect.poll(() => apart(a, b), { message: 'seconds apart', timeout: 15_000 }).toBeLessThan(0.25);
 export { expect };
