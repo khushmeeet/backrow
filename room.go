@@ -61,6 +61,7 @@ type Room struct {
 	running bool    // playing, and nobody is holding it
 	pos     float64 // seconds into the title at the moment `at`
 	at      time.Time
+	over    bool // the title ran out here, so Play starts it again
 }
 
 // Place is where the group stopped in a title.
@@ -98,7 +99,7 @@ func (r *Room) setPosition(p float64, now time.Time) {
 	if r.media != nil && r.media.Duration > 0 {
 		p = min(p, r.media.Duration)
 	}
-	r.pos, r.at = p, now
+	r.pos, r.at, r.over = p, now, false
 	if r.running {
 		r.at = now.Add(startLead)
 	}
@@ -282,7 +283,7 @@ func (r *Room) play(now time.Time) bool {
 	if r.media == nil || r.playing || r.watchers() == 0 {
 		return false
 	}
-	if d := r.media.Duration; d > 0 && r.position(now) > d-1 {
+	if d := r.media.Duration; r.over || d > 0 && r.position(now) > d-1 {
 		r.setPosition(0, now)
 	}
 	r.playing = true
@@ -316,7 +317,9 @@ func (r *Room) ended(id string, now time.Time) bool {
 	if d := r.media.Duration; d > 0 && r.position(now) < d-atEnd {
 		return false
 	}
-	return r.pause(now)
+	r.pause(now)
+	r.over = true
+	return true
 }
 
 func (r *Room) keepPlaying(now time.Time) bool {

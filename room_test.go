@@ -337,6 +337,34 @@ func TestEndingStopsAndStartsOver(t *testing.T) {
 	c.at(1)
 }
 
+// Players run a little ahead of the room, so a title can end before the room
+// thinks it has.
+func TestPlayStartsOverHoweverEarlyTheEndCame(t *testing.T) {
+	c := newClock(t)
+	c.put(clip, c.now)
+	ana := c.watcher("Ana")
+	c.status(ana, clip.ID, blockNone, true, 100, c.now)
+	c.play(c.now)
+	c.wait(97 + lead)
+	if !c.ended(clip.ID, c.now) {
+		t.Fatal("didn't end")
+	}
+	c.at(97)
+	c.play(c.now)
+	c.at(0)
+
+	// Going back first means they want that part, and so does stopping there.
+	c.wait(97 + lead)
+	c.ended(clip.ID, c.now)
+	c.jump(96, c.now)
+	c.play(c.now)
+	c.at(96)
+	c.wait(1 + lead)
+	c.pause(c.now)
+	c.play(c.now)
+	c.at(97)
+}
+
 func TestDroppedConnectionNeverHoldsAndCanComeBack(t *testing.T) {
 	c := newClock(t)
 	c.put(film, c.now)
@@ -370,6 +398,26 @@ func TestJumpWhilePlayingAndPaused(t *testing.T) {
 	c.jump(math.NaN(), c.now)
 	c.jump(-4, c.now)
 	c.at(35)
+}
+
+func TestOnlySoManyPlacesAreKept(t *testing.T) {
+	c := newClock(t)
+	for i := range maxPlaces + 1 {
+		c.wait(1)
+		c.put(Media{Service: "netflix", ID: fmt.Sprint(80000000 + i)}, c.now)
+		c.jump(100, c.now)
+	}
+	if len(c.places) != maxPlaces {
+		t.Fatalf("%d places kept, want %d", len(c.places), maxPlaces)
+	}
+	if _, ok := c.places["netflix:80000000"]; ok {
+		t.Error("the oldest place was kept")
+	}
+	for _, id := range []int{80000001, 80000000 + maxPlaces} {
+		if p := c.places[fmt.Sprint("netflix:", id)].Position; p != 100 {
+			t.Errorf("the place in %d = %.1f, want 100", id, p)
+		}
+	}
 }
 
 func TestParseLink(t *testing.T) {
