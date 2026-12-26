@@ -1,0 +1,12 @@
+{
+  "name": "backrow-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "playwright test",
+    "check:youtube": "node test/check-youtube.js"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.0"
+  }
+}

@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Backrow</title>
+  <link rel="icon" href="/static/icon.png">
+  <link rel="stylesheet" href="/static/bevel-0.7.0.css">
+  <link rel="stylesheet" href="/static/room.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+
+  <main class="container door" id="lobby">
+    <h1>Backrow</h1>
+    <p id="who-is-here" role="status">Looking inside…</p>
+    <form id="enter">
+      <div class="control-group">
+        <label for="name">Your name</label>
+        <input id="name" class="input-block" type="text" maxlength="24" autocomplete="nickname" required>
+      </div>
+      <button class="btn btn-primary btn-large" id="come-in" type="submit">Come in</button>
+      <p class="help-block">Your microphone turns on when you come in, so friends can hear you. Headphones keep the movie out of the call.</p>
+    </form>
+    <div class="alert alert-error" id="lobby-error" role="alert" hidden></div>
+  </main>
+
+  <div id="room" hidden>
+    <header class="navbar">
+      <div class="navbar-inner">
+        <div class="container">
+          <span class="brand">Backrow</span>
+          <span class="nav nav-end"><button type="button" id="leave-room">Leave the room</button></span>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <div class="alert" id="offline" role="status" hidden>Lost the connection to the room. The call and the movie carry on while it reconnects.</div>
+      <div class="alert" id="no-mic" role="status" hidden><strong>Friends can’t hear you.</strong> <span id="no-mic-why"></span></div>
+      <div class="alert alert-error" id="problem" role="alert" hidden></div>
+
+      <div class="layout">
+        <section aria-labelledby="on-title" class="on">
+          <p class="muted" id="on-service"></p>
+          <h1 id="on-title">Nothing on yet</h1>
+          <p id="on-status" role="status">Paste a link below, or press the Backrow button on a video’s page.</p>
+
+          <div class="alert" id="hold" role="status" hidden>
+            <span id="hold-text"></span>
+            <button class="btn btn-small" type="button" id="keep">Keep playing</button>
+          </div>
+
+          <div class="scrub" id="scrub" hidden>
+            <span id="time-now">0:00</span>
+            <input id="seek" type="range" min="0" max="1" step="1" value="0" aria-label="Position in the title">
+            <span id="time-end">0:00</span>
+          </div>
+
+          <div class="btn-toolbar" id="on-actions" hidden>
+            <button class="btn btn-primary btn-large" type="button" id="im-in">I’m in</button>
+            <button class="btn btn-large" type="button" id="play">Play</button>
+            <button class="btn btn-large" type="button" id="leave-movie" hidden>Leave the movie</button>
+          </div>
+
+          <form id="put">
+            <label for="link">Put something on</label>
+            <div class="input-append">
+              <input id="link" class="input-block" type="text" inputmode="url" placeholder="Netflix or YouTube link" autocomplete="off" spellcheck="false" aria-describedby="link-error">
+              <button class="btn" type="submit">Put it on</button>
+            </div>
+            <p class="help-block" id="link-error" role="alert"></p>
+          </form>
+
+          <div class="well" id="setup" hidden>
+            <div id="setup-chrome" hidden>
+              <h2>Set up this browser</h2>
+              <p>The movie needs the Backrow extension. You do this once.</p>
+              <ol>
+                <li><a class="download" data-browser="chrome" href="">Download Backrow for Chrome</a> and unzip it. Keep the folder somewhere it won’t be deleted.</li>
+                <li>Open <code>chrome://extensions</code> and turn on <strong>Developer mode</strong>.</li>
+                <li>Press <strong>Load unpacked</strong> and choose the folder. This page notices by itself.</li>
+              </ol>
+            </div>
+            <div id="setup-safari" hidden>
+              <h2>Set up Safari</h2>
+              <p>The movie needs the Backrow extension. For now Safari forgets it after 24 hours, or when you quit Safari.</p>
+              <ol>
+                <li><a class="download" data-browser="safari" href="">Download Backrow for Safari</a>.</li>
+                <li>In Safari’s settings, open <strong>Advanced</strong> and turn on <strong>Show features for web developers</strong>.</li>
+                <li>In the <strong>Developer</strong> settings, press <strong>Add Temporary Extension</strong> and choose the download.</li>
+                <li>Under <strong>Extensions</strong>, choose <strong>Always Allow</strong> for Netflix, YouTube and this site, then reload this page.</li>
+              </ol>
+            </div>
+            <div id="setup-other" hidden>
+              <h2>You’re on the call</h2>
+              <p>This browser can’t follow the movie. To watch in step, open the same link in Chrome or Safari on a computer.</p>
+            </div>
+          </div>
+        </section>
+
+        <aside aria-label="People and sound">
+          <ul class="people" id="people"></ul>
+
+          <div class="btn-toolbar">
+            <button class="btn" type="button" id="mic" title="V">Mute</button>
+            <button class="btn" type="button" id="camera" title="Shift+V">Turn camera on</button>
+          </div>
+
+          <div class="sound">
+            <label for="friends-volume">Friends</label>
+            <input id="friends-volume" type="range" min="0" max="1" step="0.01">
+            <label for="movie-volume">Movie</label>
+            <input id="movie-volume" type="range" min="0" max="1" step="0.01">
+          </div>
+          <label class="checkbox"><input type="checkbox" id="dip"> Quiet the movie while a friend speaks</label>
+        </aside>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

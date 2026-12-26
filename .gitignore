@@ -32,3 +32,13 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Tests
+node_modules/
+test/.tmp/
+test-results/
+
+# Built extensions, and the room itself: the file holds its key
+dist/
+/backrow
+/backrow.json
