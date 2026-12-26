@@ -225,6 +225,118 @@ func TestASlowRelayDoesNotCostTheSeat(t *testing.T) {
 	}
 }
 
+// A connection can die without either end hearing of it, so the seat may still
+// look taken when its owner comes back.
+func TestComingBackBeforeTheOldConnectionIsGone(t *testing.T) {
+	s := newServer(t)
+	old := s.dial()
+	you := old.enter("Sam")
+	back := s.dial()
+	back.send(msg{"t": "enter", "name": "Sam", "token": you["token"]})
+	if w := back.kind("welcome"); w["you"] != you["you"] {
+		t.Fatalf("came back as someone else: %v", w)
+	}
+	for {
+		if _, _, err := old.Read(old.ctx); err != nil {
+			break
+		}
+	}
+	if old.ctx.Err() != nil {
+		t.Fatal("the old connection was left open")
+	}
+	// Losing the old one mustn't look like Sam dropping again.
+	for range 100 {
+		s.hub.mu.Lock()
+		conns := len(s.hub.conns)
+		s.hub.mu.Unlock()
+		if conns == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	s.hub.mu.Lock()
+	defer s.hub.mu.Unlock()
+	if v := s.hub.room.view(time.Now()); len(s.hub.conns) != 1 || len(v.Members) != 1 || !v.Members[0].Here {
+		t.Fatalf("%d connections, members %+v", len(s.hub.conns), v.Members)
+	}
+}
+
+func TestWhoIsTurnedAwayAtTheDoor(t *testing.T) {
+	s := newServer(t)
+	var last *client
+	for i := range maxPeople {
+		last = s.dial()
+		last.enter(fmt.Sprint("p", i))
+	}
+	late := s.dial()
+	late.send(msg{"t": "enter", "name": "Late"})
+	if e := late.kind("error"); e["code"] != "full" {
+		t.Fatalf("a seventh person got %v", e)
+	}
+	last.send(msg{"t": "leave"})
+	late.until("room for one more", func(m map[string]any) bool { return m["t"] == "state" && m["full"] == false })
+	late.send(msg{"t": "enter", "name": "  "})
+	if e := late.kind("error"); e["code"] != "name" {
+		t.Fatalf("someone with no name got %v", e)
+	}
+	late.enter("Late") // the same connection can try again
+}
+
+func TestSomeoneTooFarBehindIsCutOff(t *testing.T) {
+	cut := false
+	c := &conn{out: make(chan []byte, 2), cancel: func() { cut = true }}
+	h := new(Hub)
+	h.send(c, 1)
+	h.send(c, 2)
+	if cut {
+		t.Fatal("cut off while there was still room")
+	}
+	h.send(c, 3) // it mustn't wait: the whole room is behind this
+	if !cut {
+		t.Fatal("still connected, and missing a message")
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestLookingUpATitle(t *testing.T) {
+	was := titleClient.Transport
+	t.Cleanup(func() { titleClient.Transport = was })
+	for _, c := range []struct {
+		media      Media
+		status     int
+		body, want string
+	}{
+		{clip, 200, `{"title":"Tom &amp; Jerry"}`, "Tom & Jerry"},
+		{clip, 200, `not JSON`, ""},
+		{clip, 404, `{"title":"Not Found"}`, ""},
+		{clip, 200, `{"title":"` + strings.Repeat("é", 200) + `"}`, strings.Repeat("é", 139) + "…"},
+		{film, 200, `<title>Watch A Film | Netflix Official Site</title>`, "A Film"},
+		{film, 500, `<title>Watch A Film | Netflix Official Site</title>`, ""},
+	} {
+		var asked *url.URL
+		titleClient.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+			asked = r.URL
+			return &http.Response{StatusCode: c.status, Body: io.NopCloser(strings.NewReader(c.body)), Request: r}, nil
+		})
+		if got := lookUpTitle(t.Context(), c.media); got != c.want {
+			t.Errorf("%s, %d %.40s: %q, want %q", c.media.Service, c.status, c.body, got, c.want)
+		}
+		if c.media == film && asked.String() != "https://www.netflix.com/title/80000001" {
+			t.Errorf("asked %s", asked)
+		}
+		if c.media == clip && (asked.Host != "www.youtube.com" || asked.Query().Get("url") != "https://www.youtube.com/watch?v=aaaaaaaaaaa") {
+			t.Errorf("asked %s", asked)
+		}
+	}
+	titleClient.Transport = roundTrip(func(*http.Request) (*http.Response, error) { return nil, io.ErrUnexpectedEOF })
+	if got := lookUpTitle(t.Context(), clip); got != "" {
+		t.Errorf("with no answer: %q", got)
+	}
+}
+
 func TestRoomAddressIsWrittenAsBrowsersDo(t *testing.T) {
 	for in, want := range map[string]string{
 		"https://Backrow.Party":      "https://backrow.party",

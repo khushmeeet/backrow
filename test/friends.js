@@ -67,7 +67,8 @@ export const test = base.extend({
       all.push(f);
       return f;
     });
-    if (info.status !== info.expectedStatus) {
+    const uncaught = all.flatMap((f) => f.uncaught);
+    if (info.status !== info.expectedStatus || uncaught.length) {
       for (const f of all) {
         for (const [i, p] of f.context.pages().entries()) {
           await info.attach(`${f.name}-${i}`, { body: await p.screenshot().catch(() => Buffer.from('')), contentType: 'image/png' });
@@ -76,11 +77,13 @@ export const test = base.extend({
       }
     }
     await Promise.all(all.map((f) => f.context.close()));
+    expect(uncaught, 'errors nobody caught in a page').toEqual([]);
   },
 });
 
 class Friend {
   log = [];
+  uncaught = [];
   constructor(name, server) { Object.assign(this, { name, server }); }
 
   async open({ talking, extension }) {
@@ -106,7 +109,10 @@ class Friend {
 
   #watchLog(p) {
     p.on('console', (m) => { if (['error', 'warning'].includes(m.type())) this.log.push(`${m.type()}: ${m.text()}`); });
-    p.on('pageerror', (e) => this.log.push(`uncaught: ${e.stack}`));
+    p.on('pageerror', (e) => {
+      this.log.push(`uncaught: ${e.stack}`);
+      this.uncaught.push(`${this.name}: ${e.stack}`);
+    });
   }
 
   async comeIn() {
@@ -155,8 +161,10 @@ class Friend {
 }
 
 // How far apart two players are, in seconds, allowing for asking at different times.
+// Two that are stopped at the same spot aren't in step: nothing is playing.
 export async function apart(a, b) {
   const [x, y] = await Promise.all([a.player(), b.player()]);
+  if (x.paused || y.paused) return Infinity;
   return Math.abs((x.at - x.now / 1000) - (y.at - y.now / 1000));
 }
 // Each player may be 0.12 s off the room before it's corrected (NUDGE in movie.js),
