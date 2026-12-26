@@ -48,14 +48,21 @@ export const test = base.extend({
     const args = ['-addr', `localhost:${port}`, '-url', url, '-data', path.join(dir, 'room.json')];
     execFileSync(BIN, [...args, 'extension', dir], { stdio: 'ignore' });
     // The dead proxy keeps title lookups from reaching the real services.
-    const proc = spawn(BIN, args, { env: { ...process.env, HTTPS_PROXY: 'http://127.0.0.1:9' } });
-    const room = await new Promise((ok, fail) => {
+    let proc;
+    const start = () => new Promise((ok, fail) => {
+      proc = spawn(BIN, args, { env: { ...process.env, HTTPS_PROXY: 'http://127.0.0.1:9' } });
       proc.stderr.on('data', (b) => { const m = /Your room: (\S+)/.exec(b); if (m) ok(m[1]); });
       proc.on('exit', (code) => fail(new Error(`the server stopped: ${code}`)));
     });
-    await use({ url, room, dir, standins });
-    proc.removeAllListeners('exit');
-    await new Promise((ok) => { proc.on('exit', ok); proc.kill(); });
+    const stop = (signal) => new Promise((ok) => {
+      proc.removeAllListeners('exit');
+      proc.on('exit', ok);
+      proc.kill(signal);
+    });
+    // As a crash would have it: no time to save anything. Answers with the room's link.
+    const crash = async () => { await stop('SIGKILL'); return start(); };
+    await use({ url, room: await start(), dir, standins, crash });
+    await stop();
     rmSync(dir, { recursive: true, force: true });
   },
 

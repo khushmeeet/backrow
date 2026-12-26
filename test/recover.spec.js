@@ -30,6 +30,19 @@ async function line(f) {
   return l;
 }
 
+// Devices that can be taken away: tests set noDevices, and unplug what's in use.
+const unpluggable = (f) => f.room.addInitScript(() => {
+  const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  window.tracks = {};
+  navigator.mediaDevices.getUserMedia = async (c) => {
+    if (window.noDevices) throw new DOMException('none', 'NotFoundError');
+    const s = await real(c);
+    for (const t of s.getTracks()) window.tracks[t.kind] = t;
+    return s;
+  };
+  window.unplug = (kind) => { window.tracks[kind].stop(); window.tracks[kind].dispatchEvent(new Event('ended')); };
+});
+
 test('an ad’s own length never moves the room', async ({ friend }) => {
   const [ana, sam] = await watching(friend);
   await expect(ana.room.locator('#time-end')).toHaveText('10:00');
@@ -120,6 +133,26 @@ test('coming in while the connection is down works once it’s back', async ({ f
   await expect(sam.room.locator('#room')).toBeVisible();
 });
 
+test('the server crashing during a movie costs seconds, not the evening', async ({ friend, server }) => {
+  const [ana, sam] = await watching(friend);
+  await ana.room.locator('#seek').fill('300');
+  await button(ana, 'Play').click();
+  await inStep(ana, sam);
+  await ana.room.waitForTimeout(6000); // nobody touches anything, so only the clock writes the place down
+  const { at } = await ana.player();
+  expect(await server.crash()).toBe(server.room); // the link stays the same
+  await expect(ana.room.locator('#on-status')).toContainText('Paused at 5:0');
+  await Promise.all([ana.paused(true), sam.paused(true)]);
+  await expect.poll(async () => Math.abs((await sam.player()).at - at)).toBeLessThan(3.5); // saved every two seconds
+  for (const f of [ana, sam]) {
+    await expect(f.room.locator('.person')).toHaveCount(2);
+    await expect(f.room.locator('#people')).not.toContainText(/onnecting/);
+  }
+  await button(sam, 'Play').click();
+  await inStep(ana, sam);
+  expect((await ana.player()).at).toBeGreaterThan(300);
+});
+
 test('a room that filled up meanwhile says so, and lets you try again', async ({ friend }) => {
   const [ana, sam] = await Promise.all([friend('Ana', { extension: false }), friend('Sam', { extension: false })]);
   await sam.room.routeWebSocket(/\/ws$/, (ws) => {
@@ -193,17 +226,7 @@ test('the extension reloading during a movie is noticed, and I’m in works agai
 
 test('unplugged devices are noticed by everyone', async ({ friend }) => {
   const [ana, sam] = await Promise.all([friend('Ana', { extension: false }), friend('Sam', { talking: true, extension: false })]);
-  await sam.room.addInitScript(() => {
-    const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-    window.tracks = {};
-    navigator.mediaDevices.getUserMedia = async (c) => {
-      if (window.noDevices) throw new DOMException('none', 'NotFoundError');
-      const s = await real(c);
-      for (const t of s.getTracks()) window.tracks[t.kind] = t;
-      return s;
-    };
-    window.unplug = (kind) => { window.tracks[kind].stop(); window.tracks[kind].dispatchEvent(new Event('ended')); };
-  });
+  await unpluggable(sam);
   await Promise.all([ana.comeIn(), sam.comeIn()]);
   const seen = ana.room.locator('.person', { hasText: 'Sam' });
   await button(sam, 'Turn camera on').click();
@@ -223,6 +246,49 @@ test('unplugged devices are noticed by everyone', async ({ friend }) => {
   await expect(sam.room.locator('#no-mic')).toBeHidden();
   await expect(seen).not.toContainText('Muted');
   await expect(ana.room.locator('.person.speaking', { hasText: 'Sam' })).toBeVisible();
+});
+
+test('with no microphone at the door you still hear friends', async ({ friend }) => {
+  const [ana, lee, sam] = await Promise.all([friend('Ana', { extension: false }), friend('Lee', { extension: false }), friend('Sam', { talking: true, extension: false })]);
+  for (const f of [ana, lee]) {
+    await unpluggable(f);
+    await f.room.addInitScript(() => { window.noDevices = true; });
+  }
+  await Promise.all([ana, lee, sam].map((f) => f.comeIn()));
+  for (const f of [ana, lee]) {
+    await expect(f.room.locator('#no-mic')).toContainText('didn’t allow the microphone');
+    await expect(f.room.locator('.person')).toHaveCount(3);
+    await expect(f.room.locator('#people')).not.toContainText('Connecting'); // to each other as well
+    await expect(f.room.locator('.person.speaking', { hasText: 'Sam' })).toBeVisible();
+  }
+  await expect(sam.room.locator('.person', { hasText: 'Muted' })).toHaveCount(2);
+});
+
+test('someone who comes in while a microphone is unplugged hears it once it’s back', async ({ friend }) => {
+  const [ana, sam] = await Promise.all([friend('Ana', { talking: true, extension: false }), friend('Sam', { extension: false })]);
+  for (const f of [ana, sam]) {
+    f.room.on('websocket', (ws) => ws.on('framereceived', ({ payload }) => {
+      const m = JSON.parse(payload);
+      if (m.t === 'welcome') f.id = m.you;
+    }));
+  }
+  await unpluggable(ana);
+  await ana.comeIn();
+  // Who makes the first offer goes by their ids, and each end finds a place for
+  // the missing microphone its own way.
+  for (const offers of [true, false]) {
+    await ana.room.evaluate(() => { window.noDevices = true; window.unplug('audio'); });
+    await expect(ana.room.locator('#no-mic')).toBeVisible();
+    do {
+      await sam.room.goto('about:blank');
+      await sam.comeIn();
+    } while (ana.id > sam.id !== offers);
+    await expect(sam.room.locator('.person')).toHaveCount(2);
+    await expect(sam.room.locator('#people')).not.toContainText('Connecting');
+    await ana.room.evaluate(() => { window.noDevices = false; navigator.mediaDevices.dispatchEvent(new Event('devicechange')); });
+    await expect(ana.room.locator('#no-mic')).toBeHidden();
+    await expect(sam.room.locator('.person.speaking', { hasText: 'Ana' }), `Ana ${offers ? 'offers' : 'answers'}`).toBeVisible();
+  }
 });
 
 test('without the speaking detector, or anywhere to keep settings, the call still works', async ({ friend }) => {

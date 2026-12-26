@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -102,6 +103,9 @@ func TestARoomOverTheWire(t *testing.T) {
 	ana.send(msg{"t": "put", "link": "https://youtu.be/aaaaaaaaaaa"}) // hasn't come in: ignored
 	ana.enter("  Ana   B ")
 	you := sam.enter("Sam")
+	if ice := fmt.Sprint(you["ice"]); !strings.Contains(ice, "stun:") {
+		t.Fatalf("told to connect through %s", ice)
+	}
 
 	ana.send(msg{"t": "put", "link": "nonsense"})
 	if e := ana.kind("error"); e["code"] != "link" {
@@ -447,6 +451,83 @@ func TestExtensionPackages(t *testing.T) {
 			t.Errorf("%s config.js = %s", browser, read("config.js"))
 		}
 	}
+}
+
+func TestWhatBrowsersMayDoWithAPage(t *testing.T) {
+	s := newServer(t)
+	get := func(u, tag string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequest("GET", u, nil)
+		req.Header.Set("If-None-Match", tag)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res
+	}
+	h := get(s.room, "").Header
+	if !strings.Contains(h.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		t.Error("another site may put the room inside its own page")
+	}
+	if h.Get("X-Content-Type-Options") != "nosniff" {
+		t.Error("browsers may guess what a file is")
+	}
+	// Browsers ask each time, and are only sent what changed.
+	first := get(s.http.URL+"/static/app.js", "")
+	if first.StatusCode != 200 || first.Header.Get("Cache-Control") != "no-cache" {
+		t.Fatalf("app.js: %s %v", first.Status, first.Header)
+	}
+	if r := get(s.http.URL+"/static/app.js", first.Header.Get("ETag")); r.StatusCode != 304 {
+		t.Errorf("app.js when it hasn't changed: %s, want 304", r.Status)
+	}
+	if r := get(s.http.URL+"/static/app.js", `"an old one"`); r.StatusCode != 200 {
+		t.Errorf("app.js when it has changed: %s, want 200", r.Status)
+	}
+}
+
+func TestThePlaceIsWrittenDownAsTheMovieRuns(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "room.json")
+	synctest.Test(t, func(t *testing.T) {
+		saved := func() float64 {
+			t.Helper()
+			s, err := OpenStore(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return s.Room().pos
+		}
+		store, err := OpenStore(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hub := NewHub(store, new(Relay).ICE, nil)
+		ctx, stop := context.WithCancel(t.Context())
+		go hub.Keep(ctx)
+
+		hub.mu.Lock()
+		ana, err := hub.room.enter("ana", "token", "Ana")
+		if err != nil {
+			t.Fatal(err)
+		}
+		hub.room.put(film, time.Now())
+		hub.room.watch(ana, true, time.Now())
+		hub.room.status(ana, film.ID, blockNone, true, 0, time.Now())
+		hub.room.play(time.Now())
+		hub.mu.Unlock()
+
+		time.Sleep(61 * time.Second) // a crash now loses two seconds at most
+		synctest.Wait()
+		if got := saved(); got < 58 || got > 61 {
+			t.Errorf("61 s in, the file says %.1f", got)
+		}
+		time.Sleep(900 * time.Millisecond) // between two looks
+		stop()
+		synctest.Wait()
+		if got := saved(); got < 61 {
+			t.Errorf("stopped at 61.9 s, and the file says %.1f", got)
+		}
+	})
 }
 
 func TestDamagedFileIsNotReplaced(t *testing.T) {
