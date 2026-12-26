@@ -160,6 +160,40 @@ test('cameras turned on at the same moment both get through', async ({ friend })
   }
 });
 
+// An offer goes out again when its answer is slow. Here it comes round just as
+// Sam's camera is added, after the first answer has settled things for Ana.
+test('a camera isn’t lost when an offer comes twice', async ({ friend }) => {
+  const [ana, sam] = await Promise.all([friend('Ana', { extension: false }), friend('Sam', { extension: false })]);
+  await sam.room.addInitScript(() => {
+    let again = () => {};
+    const Socket = window.WebSocket;
+    window.WebSocket = class extends Socket {
+      constructor(...a) {
+        super(...a);
+        this.addEventListener('message', ({ data }) => {
+          const { description } = JSON.parse(data).data ?? {};
+          if (description?.type === 'offer' && description.sdp.includes('m=video')) again = () => { window.cameTwice = true; this.onmessage({ data }); };
+        });
+      }
+    };
+    const { addTrack } = RTCPeerConnection.prototype;
+    RTCPeerConnection.prototype.addTrack = function (track, ...streams) {
+      const sender = addTrack.call(this, track, ...streams);
+      if (track.kind === 'video') again();
+      return sender;
+    };
+  });
+  await Promise.all([ana.comeIn(), sam.comeIn()]);
+  for (const f of [ana, sam]) await expect(f.room.locator('.person')).toHaveCount(2);
+  for (const f of [ana, sam]) await expect(f.room.locator('#people')).not.toContainText('Connecting');
+  for (const [f, other] of [[ana, sam], [sam, ana]]) {
+    await f.room.getByRole('button', { name: 'Turn camera on' }).click();
+    const picture = other.room.locator('.person', { hasText: f.name }).locator('video');
+    await expect.poll(() => picture.evaluate((v) => v.videoWidth), { message: `${other.name} sees ${f.name}` }).toBeGreaterThan(0);
+  }
+  expect(await sam.room.evaluate(() => window.cameTwice)).toBe(true);
+});
+
 test('a call gets through when only the relay can carry it, and cameras leave room for the movie', async ({ friend, relay }) => {
   const [ana, sam] = await Promise.all([friend('Ana', { talking: true, extension: false }), friend('Sam', { extension: false })]);
   for (const f of [ana, sam]) {

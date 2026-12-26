@@ -107,7 +107,7 @@ export class Call {
 
   #add(id) {
     const pc = new RTCPeerConnection({ iceServers: this.#ice });
-    const p = { id, pc, audio: new Audio(), video: null, mic: null, sender: null, polite: this.me < id, offering: false, answered: false, ignoring: false, begun: false };
+    const p = { id, pc, audio: new Audio(), video: null, mic: null, sender: null, polite: this.me < id, offering: false, answered: false, ignoring: false, begun: false, asked: 0, heard: 0, answer: null };
     p.audio.autoplay = true;
     p.audio.volume = this.#volume;
     this.#peers.set(id, p);
@@ -118,8 +118,9 @@ export class Call {
     pc.onnegotiationneeded = async () => {
       try {
         p.offering = true;
+        const n = ++p.asked;
         await pc.setLocalDescription();
-        this.signal(id, { description: pc.localDescription });
+        this.signal(id, { description: pc.localDescription, n });
       } catch (e) {
         console.warn('call: offer failed', e);
       } finally {
@@ -158,8 +159,8 @@ export class Call {
   // Notes can get lost while someone reconnects, and networks change under a
   // call. An offer nobody answered goes out again even when the call is up:
   // until it's settled, no camera gets through from either end.
-  #retry({ id, pc, polite }) {
-    if (pc.signalingState === 'have-local-offer') this.signal(id, { description: pc.localDescription });
+  #retry({ id, pc, polite, asked }) {
+    if (pc.signalingState === 'have-local-offer') this.signal(id, { description: pc.localDescription, n: asked });
     else if (!polite && pc.connectionState !== 'connected') pc.restartIce();
   }
 
@@ -185,7 +186,10 @@ export class Call {
     }
   }
 
-  async receive(from, { description, candidate }) {
+  // Offers are numbered, and an answer has its offer's number. One that was only
+  // slow to be answered may arrive twice, and must get the same answer: a new
+  // one could hold a camera the other end, already settled, would never see.
+  async receive(from, { description, candidate, n }) {
     const p = this.#peers.get(from);
     if (!p) return;
     const { pc } = p;
@@ -195,6 +199,16 @@ export class Call {
         const clash = description.type === 'offer' && (p.offering || (pc.signalingState !== 'stable' && !p.answered));
         p.ignoring = !p.polite && clash;
         if (p.ignoring) return;
+        if (description.type === 'offer') {
+          if (n && n === p.heard) {
+            if (p.answer) this.signal(from, { description: p.answer, n });
+            return;
+          }
+          p.heard = n;
+          p.answer = null;
+        } else if (n && (n !== p.asked || p.answered || pc.signalingState !== 'have-local-offer')) {
+          return;
+        }
         p.answered = description.type === 'answer';
         try {
           await pc.setRemoteDescription(description);
@@ -204,7 +218,8 @@ export class Call {
         if (description.type === 'offer') {
           if (!p.begun) this.#begin(p);
           await pc.setLocalDescription();
-          this.signal(from, { description: pc.localDescription });
+          p.answer = pc.localDescription;
+          this.signal(from, { description: p.answer, n });
         }
         // Chrome doesn't announce their camera if ours was added while their
         // offer was being taken in, so look for it as well.
@@ -217,6 +232,7 @@ export class Call {
         await pc.addIceCandidate(candidate).catch((e) => { if (!p.ignoring) throw e; });
       }
     } catch (e) {
+      if (description?.type === 'offer') p.heard = 0; // take it in when it comes again
       console.warn('call: note from a friend failed', e);
     }
   }
