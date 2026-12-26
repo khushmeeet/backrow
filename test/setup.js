@@ -1,4 +1,4 @@
-// Builds the server and the media the stand-ins play. Needs Go, ffmpeg
+// Builds the server, a relay and the media the stand-ins play. Needs Go, ffmpeg
 // and openssl.
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 export default function setup() {
   mkdirSync('test/.tmp', { recursive: true });
   execFileSync('go', ['build', '-o', 'test/.tmp/backrow', '.'], { stdio: 'inherit' });
+  execFileSync('go', ['build', '-o', '../.tmp/relay', '.'], { cwd: 'test/relay', stdio: 'inherit' });
   if (!existsSync('test/.tmp/audio.webm')) {
     // Ten minutes with a keyframe every second, small enough to load at once.
     // Sound and picture are apart, as both sites keep them.

@@ -66,6 +66,18 @@ export const test = base.extend({
     rmSync(dir, { recursive: true, force: true });
   },
 
+  // A relay of our own, and the login for it.
+  relay: async ({}, use) => {
+    const proc = spawn(path.resolve('test/.tmp/relay'));
+    const at = await new Promise((ok, fail) => {
+      proc.stdout.on('data', (b) => ok(String(b).trim()));
+      proc.on('error', fail);
+      proc.on('exit', (code) => fail(new Error(`the relay stopped: ${code}`)));
+    });
+    await use({ urls: [`turn:${at}?transport=udp`], username: 'friend', credential: 'secret' });
+    proc.kill();
+  },
+
   friend: async ({ server }, use, info) => {
     const all = [];
     await use(async (name, { talking = false, extension = true } = {}) => {

@@ -128,24 +128,47 @@ test('friends whose clocks are wrong still play in step', async ({ friend }) => 
   await expect(ana.room.locator('#on-status')).toContainText('Playing · 5:');
 });
 
-test('calls use the relay they’re given, and cameras leave room for the movie', async ({ friend }) => {
-  const [ana, sam] = await Promise.all([friend('Ana', { extension: false }), friend('Sam', { extension: false })]);
-  const relay = { urls: ['turn:127.0.0.1:9'], username: 'u', credential: 'c' };
-  await ana.room.routeWebSocket(/\/ws$/, (ws) => {
-    ws.connectToServer().onMessage((data) => {
-      const m = JSON.parse(data);
-      ws.send(JSON.stringify(m.t === 'welcome' ? { ...m, ice: [relay] } : m));
+test('a call gets through when only the relay can carry it, and cameras leave room for the movie', async ({ friend, relay }) => {
+  const [ana, sam] = await Promise.all([friend('Ana', { talking: true, extension: false }), friend('Sam', { extension: false })]);
+  for (const f of [ana, sam]) {
+    await f.room.routeWebSocket(/\/ws$/, (ws) => {
+      ws.connectToServer().onMessage((data) => {
+        const m = JSON.parse(data);
+        ws.send(JSON.stringify(m.t === 'welcome' ? { ...m, ice: [relay] } : m));
+      });
     });
-  });
-  await ana.room.addInitScript(() => {
-    const Real = window.RTCPeerConnection;
-    window.RTCPeerConnection = class extends Real { constructor(c) { super(c); window.friend = this; } };
-  });
+    await f.room.addInitScript(() => {
+      const Real = window.RTCPeerConnection;
+      window.RTCPeerConnection = class extends Real {
+        constructor(c) { super({ ...c, iceTransportPolicy: 'relay' }); window.friend = this; } // as if every direct way were blocked
+      };
+    });
+  }
   await Promise.all([ana.comeIn(), sam.comeIn()]);
-  await expect.poll(() => ana.room.evaluate(() => window.friend?.getConfiguration().iceServers)).toMatchObject([relay]);
+  await expect(sam.room.locator('.person.speaking', { hasText: 'Ana' })).toBeVisible();
   await ana.room.getByRole('button', { name: 'Turn camera on' }).click();
-  await expect.poll(() => ana.room.evaluate(() => window.friend.getSenders()
-    .find((s) => s.track?.kind === 'video')?.getParameters().encodings[0]?.maxBitrate)).toBe(350_000);
+  const picture = sam.room.locator('.person', { hasText: 'Ana' }).locator('video');
+  await expect.poll(() => picture.evaluate((v) => v.videoWidth)).toBeGreaterThan(0);
+  expect(await ana.room.evaluate(() => window.friend.getSenders()
+    .find((s) => s.track?.kind === 'video').getParameters().encodings[0].maxBitrate)).toBe(350_000);
+});
+
+test('six friends all hear, see and watch together', async ({ friend }) => {
+  test.slow(); // six whole browsers
+  const all = await Promise.all(['Ana', 'Sam', 'Lee', 'Bo', 'Cy', 'Di'].map((n) => friend(n, { talking: n === 'Ana' })));
+  await Promise.all(all.map((f) => f.comeIn()));
+  for (const f of all) {
+    await expect(f.room.locator('.person')).toHaveCount(6);
+    await expect(f.room.locator('#people')).not.toContainText('Connecting');
+  }
+  await Promise.all(all.map((f) => expect(f.room.locator('.person.speaking', { hasText: 'Ana' })).toBeVisible()));
+  await all[0].put(CLIP);
+  await Promise.all(all.map((f) => f.watch()));
+  await Promise.all(all.map((f) => f.room.getByRole('button', { name: 'Turn camera on' }).click()));
+  for (const f of all) await expect(f.overlay('.face video.live')).toHaveCount(6);
+  await all[5].room.getByRole('button', { name: 'Play' }).click();
+  await Promise.all(all.map((f) => f.paused(false)));
+  for (const f of all.slice(1)) await inStep(all[0], f);
 });
 
 for (const [site, link] of [['YouTube', CLIP], ['Netflix', FILM]]) {
