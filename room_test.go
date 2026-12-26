@@ -39,7 +39,7 @@ func (c *clock) watcher(name string) *Member {
 
 func (c *clock) at(want float64) {
 	c.t.Helper()
-	if got := c.position(c.now); math.Abs(got-want) > 0.01 {
+	if got := c.position(c.now); !(math.Abs(got-want) <= 0.01) { // so NaN fails too
 		c.t.Fatalf("position = %.2f, want %.2f", got, want)
 	}
 }
@@ -70,8 +70,30 @@ func TestTitleOpensPausedAndOnePersonIsEnough(t *testing.T) {
 	c.watcher("Ana")
 	c.play(c.now)
 	c.isRunning(true)
+	if c.play(c.now) {
+		t.Fatal("played what was already playing")
+	}
 	c.wait(10 + lead)
 	c.at(10)
+}
+
+func TestNobodyWatchesNothing(t *testing.T) {
+	c := newClock(t)
+	ana := c.join("Ana")
+	c.watch(ana, true, c.now)
+	if ana.Watching {
+		t.Fatal("watching with nothing on")
+	}
+}
+
+func TestAnyoneCanLeave(t *testing.T) {
+	c := newClock(t)
+	ana, sam := c.join("Ana"), c.join("Sam")
+	c.leave(ana, c.now) // the first one in
+	c.leave(ana, c.now) // already gone
+	if len(c.members) != 1 || c.members[0] != sam {
+		t.Fatalf("%d people left in the room, want only Sam", len(c.members))
+	}
 }
 
 func TestSixPeopleAtMost(t *testing.T) {
@@ -144,6 +166,19 @@ func TestLateArrivalNeverHoldsUntilTheyLand(t *testing.T) {
 	c.isRunning(false)
 }
 
+func TestJoiningAPausedMovieIsNotLate(t *testing.T) {
+	c := newClock(t)
+	c.put(film, c.now)
+	c.watcher("Ana")
+	sam := c.join("Sam")
+	c.watch(sam, true, c.now)
+	c.status(sam, film.ID, blockBuffering, false, 0, c.now)
+	c.play(c.now)
+	c.isRunning(false) // it waits for Sam to load
+	c.status(sam, film.ID, blockNone, true, 0, c.now)
+	c.isRunning(true)
+}
+
 func TestLateArrivalDuringAHoldNeverHolds(t *testing.T) {
 	c := newClock(t)
 	c.put(film, c.now)
@@ -172,12 +207,18 @@ func TestAnAdsLengthDoesNotMoveTheRoom(t *testing.T) {
 	if p := c.places[clip.key()].Position; math.Abs(p-1200) > 0.01 {
 		t.Fatalf("the saved place = %.1f", p)
 	}
-	// Early on it can't be told apart, but the real length puts it right.
-	c.status(ana, clip.ID, blockNone, true, 0, c.now)
-	c.jump(3, c.now)
+}
+
+// Early on an ad's length can't be told apart, but the real one puts it right.
+func TestAWrongLengthIsPutRight(t *testing.T) {
+	c := newClock(t)
+	c.put(clip, c.now)
+	ana := c.watcher("Ana")
 	c.status(ana, clip.ID, blockNone, true, 15, c.now)
+	c.play(c.now)
+	c.wait(3 + lead)
 	c.status(ana, clip.ID, blockNone, true, 3600, c.now)
-	c.wait(60 + lead)
+	c.wait(60)
 	c.at(63)
 }
 
@@ -220,6 +261,46 @@ func TestNextEpisodeMovesEveryoneAndWaitsForThem(t *testing.T) {
 	c.isRunning(false)
 	c.status(sam, film2.ID, blockNone, false, 0, c.now)
 	c.isRunning(true)
+}
+
+func TestChoosingAnotherTitleInThePlayerPlaysIt(t *testing.T) {
+	c := newClock(t)
+	first := film
+	first.Title = "The first one"
+	c.put(first, c.now)
+	ana := c.watcher("Ana")
+	c.moved(ana, film.ID, film2, false, c.now) // while paused
+	c.isRunning(true)
+	if c.media.Title != "" {
+		t.Fatalf("it's called %q, which is the title before it", c.media.Title)
+	}
+	c.moved(ana, film2.ID, film, true, c.now) // a swap doesn't stop it either
+	c.isRunning(true)
+}
+
+func TestLateNewsAboutTheLastTitleChangesNothing(t *testing.T) {
+	c := newClock(t)
+	if c.setTitle(film.ID, "Too early") {
+		t.Fatal("named a title with nothing on")
+	}
+	c.put(clip, c.now)
+	ana := c.watcher("Ana")
+	c.status(ana, clip.ID, blockNone, true, 100, c.now)
+	c.play(c.now)
+	c.wait(98 + lead) // near enough to the end to stop there
+	if c.ended(film.ID, c.now) {
+		t.Fatal("another title's end stopped this one")
+	}
+	c.isRunning(true)
+
+	if !c.setTitle(clip.ID, "A clip") {
+		t.Fatal("wasn't named")
+	}
+	for _, late := range []struct{ id, title string }{{film.ID, "A film"}, {clip.ID, ""}, {clip.ID, "A clip"}} {
+		if c.setTitle(late.id, late.title) || c.media.Title != "A clip" {
+			t.Fatalf("after %+v it's called %q", late, c.media.Title)
+		}
+	}
 }
 
 func TestNetflixSwappingAShowForAnEpisodeDoesNotPressPlay(t *testing.T) {
@@ -280,8 +361,9 @@ func TestJumpWhilePlayingAndPaused(t *testing.T) {
 	c.watcher("Ana")
 	c.jump(300, c.now)
 	c.at(300)
-	c.play(c.now)
+	c.play(c.now) // its length isn't known, which doesn't make it finished
 	c.wait(10 + lead)
+	c.at(310)
 	c.jump(30, c.now)
 	c.wait(5 + lead)
 	c.at(35)

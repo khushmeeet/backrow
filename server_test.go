@@ -156,6 +156,40 @@ func TestARoomOverTheWire(t *testing.T) {
 	}
 }
 
+func TestCallNotesReachOnlyWhoTheyAreFor(t *testing.T) {
+	s := newServer(t)
+	ana, sam, lee := s.dial(), s.dial(), s.dial()
+	ana.enter("Ana")
+	toSam, toLee := sam.enter("Sam")["you"], lee.enter("Lee")["you"]
+	ana.send(msg{"t": "signal", "to": toSam, "data": "for Sam"})
+	ana.send(msg{"t": "signal", "to": toLee, "data": "for Lee"})
+	if m := sam.kind("signal"); m["data"] != "for Sam" {
+		t.Errorf("Sam got the note %v", m["data"])
+	}
+	if m := lee.kind("signal"); m["data"] != "for Lee" { // the first one to arrive
+		t.Errorf("Lee got the note %v", m["data"])
+	}
+}
+
+func TestEveryoneIsToldWhoDidWhatAndWhoDropped(t *testing.T) {
+	s := newServer(t)
+	ana, sam := s.dial(), s.dial()
+	ana.enter("Ana")
+	you := sam.enter("Sam")
+	sam.send(msg{"t": "put", "link": "https://youtu.be/aaaaaaaaaaa"})
+	if n := ana.kind("note"); n["name"] != "Sam" || n["what"] != "put" {
+		t.Fatalf("note = %v", n)
+	}
+	sam.CloseNow()
+	ana.until("Sam away, with the seat kept", func(m map[string]any) bool {
+		members, _ := m["members"].([]any)
+		return slices.ContainsFunc(members, func(p any) bool {
+			who := p.(map[string]any)
+			return who["id"] == you["you"] && who["here"] == false
+		})
+	})
+}
+
 func TestAQuietConnectionStaysOpen(t *testing.T) {
 	s := newServer(t)
 	s.hub.patience = 50 * time.Millisecond
@@ -224,6 +258,10 @@ func TestTheLinkIsTheKey(t *testing.T) {
 	}
 	if r := get(s.room); r.StatusCode != 200 || r.Header.Get("Referrer-Policy") != "no-referrer" {
 		t.Fatalf("room: %s %v", r.Status, r.Header)
+	}
+	// The room is on https, so its page has to stay there, its socket too.
+	if h := get(s.room).Header; h.Get("Strict-Transport-Security") == "" || !strings.Contains(h.Get("Content-Security-Policy"), " wss://backrow.party;") {
+		t.Errorf("an https room sends %v", h)
 	}
 	if r := get(s.room + "/"); r.StatusCode != 200 {
 		t.Errorf("the link with a slash after it: %s", r.Status)
