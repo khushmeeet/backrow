@@ -25,9 +25,33 @@ const post = (port, m) => { try { port?.postMessage(m); } catch { /* its tab jus
 const isRoom = (url) => { try { return new URL(url).origin === ROOM; } catch { return false; } };
 const getTab = async (id) => { try { return id ? await api.tabs.get(id) : null; } catch { return null; } };
 
-async function show(tab) {
+async function bringForward(tab) {
   await api.tabs.update(tab.id, { active: true });
   await api.windows?.update(tab.windowId, { focused: true });
+}
+
+// Whether a tab can really be seen, once the browser has had a moment to get
+// there. A page we can't ask gets the benefit of the doubt.
+async function inSight(tab) {
+  const ask = { target: { tabId: tab.id }, func: () => document.visibilityState, injectImmediately: true };
+  for (let i = 0; i < 10; i++) {
+    const [answer] = await api.scripting.executeScript(ask).catch(() => []);
+    if (answer?.result !== 'hidden') return true;
+    await new Promise((ok) => setTimeout(ok, 100));
+  }
+  return false;
+}
+
+// Goes from the tab the person is on to another, and says whether that worked.
+// Dia can believe a tab is in front when it isn't, and then does nothing, so
+// that's put right by first telling it which tab really is.
+async function show(tab, from) {
+  await bringForward(tab);
+  if (await inSight(tab)) return true;
+  if (!from || from.id === tab.id) return false;
+  await bringForward(from);
+  await bringForward(tab);
+  return inSight(tab);
 }
 
 api.runtime.onConnect.addListener((port) => {
@@ -62,7 +86,7 @@ function roomPort(port) {
       return;
     }
     if (port !== room) return;
-    if (m.t === 'open') open(m);
+    if (m.t === 'open') open(m).catch(() => post(room, { t: 'left' }));
     else if (m.t === 'close') release();
     else post(movie, m);
   });
@@ -129,14 +153,22 @@ async function open(m) {
   const ready = fits(old) ? old : fits(picked) ? picked : null;
   if (ready) {
     await session.set({ movieTab: ready.id, sent: Media.key(m), candidate: null });
-    await show(ready);
     await inject(ready.id).catch(() => {}); // if it's still loading, onUpdated does it
+    if (!(await show(ready, room?.sender.tab))) await openAfresh(m, ready);
     return;
   }
-  const url = Media.url(m);
-  const tab = old ? await api.tabs.update(old.id, { url }) : await api.tabs.create({ url, active: true });
+  if (!old) return openAfresh(m);
+  await session.set({ sent: Media.key(m), candidate: null });
+  const tab = await api.tabs.update(old.id, { url: Media.url(m) }); // onUpdated puts the script in as the page loads
+  if (!(await show(tab, room?.sender.tab))) await openAfresh(m, tab);
+}
+
+// Opens the movie in a new tab, in place of one that can't be brought forward.
+async function openAfresh(m, old) {
+  const tab = await api.tabs.create({ url: Media.url(m), active: true });
   await session.set({ movieTab: tab.id, sent: Media.key(m), candidate: null });
-  await show(tab); // onUpdated puts the script in as the page loads
+  await api.windows?.update(tab.windowId, { focused: true });
+  if (old) await api.tabs.remove(old.id);
 }
 
 // The room moved to another title: take the movie tab there.
@@ -195,8 +227,8 @@ api.action.onClicked.addListener(async (tab) => {
   if (roomTab) {
     if (put) post(port, { t: 'put', ...put });
     const movieIn = await getTab(movieTab);
-    if (!put || port !== room) await show(roomTab);
-    else if (movieIn) await show(movieIn);
+    if (!put || port !== room) await show(roomTab, tab);
+    else if (movieIn) await show(movieIn, tab);
     return;
   }
   if (put) await session.set({ pending: put });

@@ -906,3 +906,44 @@ test('without leave to be on the site, nothing opens over the page that says so'
   await ana.watch();
   await expect(ana.room.locator('#problem')).toBeHidden();
 });
+
+// Dia can take a tab for the one in front when it isn't, and then ignores being
+// asked for it. These stand in for that: one comes round when told which tab
+// really is in front, the other never does.
+for (const [how, stubborn] of [['by way of the room', false], ['in a new tab if nothing else works', true]]) {
+  test(`a browser that wrongly thinks the movie is in front still goes to it, ${how}`, async ({ friend }) => {
+    const ana = await friend('Ana');
+    await ana.comeIn();
+    await ana.put(CLIP);
+    await ana.watch();
+    const worker = ana.context.serviceWorkers()[0];
+    const before = await worker.evaluate(async (stubborn) => {
+      const { movieTab } = await chrome.storage.session.get('movieTab');
+      const { update } = chrome.tabs;
+      const run = chrome.scripting.executeScript;
+      let thinks = movieTab;
+      let shows = 0; // the tab really in front
+      chrome.tabs.update = (id, change) => {
+        if (change.active && thinks !== id && !stubborn) thinks = shows = id;
+        return update.call(chrome.tabs, id, change);
+      };
+      chrome.scripting.executeScript = (o) => (o.func && o.target.tabId === movieTab
+        ? Promise.resolve([{ result: shows === movieTab ? 'visible' : 'hidden' }])
+        : run.call(chrome.scripting, o));
+      globalThis.inFront = () => shows === movieTab;
+      return movieTab;
+    }, stubborn);
+
+    await ana.go();
+    const now = () => worker.evaluate(async () => (await chrome.storage.session.get('movieTab')).movieTab);
+    if (stubborn) {
+      await expect.poll(now).not.toBe(before);
+      await expect.poll(() => ana.context.pages().filter((p) => p.url().includes('youtube')).length).toBe(1); // the old one is gone
+    } else {
+      await expect.poll(() => worker.evaluate(() => globalThis.inFront())).toBe(true);
+      expect(await now()).toBe(before);
+    }
+    await ana.watch();
+    await expect(ana.person('Ana')).not.toContainText('Not watching');
+  });
+}
