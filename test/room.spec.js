@@ -257,19 +257,19 @@ for (const [site, link] of [['YouTube', CLIP], ['Netflix', FILM]]) {
     await Promise.all([ana.paused(false), sam.paused(false)]);
     await inStep(ana, sam);
     await expect(ana.overlay('.toast')).toContainText('Sam pressed play');
-    await expect(ana.room.locator('#status')).toHaveText('Sam pressed play.');
-    await expect(sam.room.locator('#status')).toHaveText('You pressed play.');
+    await expect(ana.room.locator('#status')).toHaveText('Sam pressed play');
+    await expect(sam.room.locator('#status')).toHaveText('You pressed play');
 
     await ana.movie.waitForTimeout(1500);
     await ana.movie.evaluate(() => document.querySelector('video').pause()); // in the player itself
     await sam.paused(true);
-    await expect(ana.room.locator('#status')).toHaveText('You paused it.');
-    await expect(sam.room.locator('#status')).toHaveText('Ana paused it.');
+    await expect(ana.room.locator('#status')).toHaveText('You paused it');
+    await expect(sam.room.locator('#status')).toHaveText('Ana paused it');
     await sam.movie.waitForTimeout(1000);
     await sam.standin('seek', 300);
     await expect.poll(async () => Math.abs((await ana.player()).at - 300)).toBeLessThan(1);
-    await expect(ana.room.locator('#status')).toHaveText('Sam went to 5:00.');
-    await expect(sam.room.locator('#status')).toHaveText('You went to 5:00.');
+    await expect(ana.room.locator('#status')).toHaveText('Sam went to 5:00');
+    await expect(sam.room.locator('#status')).toHaveText('You went to 5:00');
     await sam.movie.waitForTimeout(1000);
     await sam.movie.evaluate(() => document.querySelector('video').play());
     await ana.paused(false);
@@ -297,10 +297,10 @@ test('someone late lands at the current moment; leaving keeps the place', async 
 
   await sam.movie.close();
   await expect(sam.person('Sam')).toContainText('Not watching');
-  await expect(sam.room.locator('#status')).toContainText('Ana is watching.');
+  await expect(sam.room.locator('#status')).toContainText('Ana is watching');
   await ana.paused(false);
   await ana.movie.close();
-  await expect(sam.room.locator('#status')).toHaveText('Paused.'); // nobody pressed anything
+  await expect(sam.room.locator('#status')).toHaveText('Paused'); // nobody pressed anything
   await expect(sam.room.locator('#time-now')).toHaveText(/3:[234]./);
 });
 
@@ -335,7 +335,7 @@ test('Netflix: a show opens the same episode for everyone, and the next one move
   await ana.put('https://www.netflix.com/title/81000000');
   await Promise.all([ana.watch(), sam.watch()]);
   await expect.poll(() => sam.movie.url()).toContain('/watch/81000001');
-  await expect(ana.room.locator('#status')).toHaveText('You put this on.');
+  await expect(ana.room.locator('#status')).toHaveText('You put this on');
   await ana.room.getByRole('button', { name: 'Play' }).click();
   await inStep(ana, sam);
   await ana.movie.waitForTimeout(1000);
@@ -731,7 +731,7 @@ test('the movie opens for everyone, but nobody who closed it is dragged back by 
   await ana.paused(false);
   await ana.movie.waitForTimeout(1500);
   await ana.standin('go', '80000003');
-  await expect(sam.room.locator('#status')).toContainText('The next episode is on.');
+  await expect(sam.room.locator('#status')).toContainText('The next episode is on');
   await sam.room.waitForTimeout(1500);
   expect(sam.movie).toBeUndefined();
   await ana.put(CLIP); // someone's own choice is another matter

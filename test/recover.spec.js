@@ -143,7 +143,7 @@ test('the server crashing during a movie costs seconds, not the evening', async 
   await ana.room.waitForTimeout(6000); // nobody touches anything, so only the clock writes the place down
   const { at } = await ana.player();
   expect(await server.crash()).toBe(server.room); // the link stays the same
-  await expect(ana.room.locator('#status')).toHaveText('Paused.');
+  await expect(ana.room.locator('#status')).toHaveText('Paused');
   await expect(ana.room.locator('#time-now')).toHaveText(/^5:0/);
   await Promise.all([ana.paused(true), sam.paused(true)]);
   await expect.poll(async () => Math.abs((await sam.player()).at - at)).toBeLessThan(3.5); // saved every two seconds

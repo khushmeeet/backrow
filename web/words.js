@@ -48,10 +48,10 @@ export function whatHappened({ by, name, what, at }, me) {
 // the reader isn't.
 export function status({ playing, last, members }, position, me) {
   const still = position < 1 ? 'Ready to start' : 'Paused';
-  const why = `${last ? whatHappened(last, me) : playing ? 'Playing' : still}.`;
+  const why = last ? whatHappened(last, me) : playing ? 'Playing' : still;
   const watching = members.filter((p) => p.watching).map((p) => p.name);
   if (!watching.length || members.some((p) => p.id === me && p.watching)) return why;
-  return `${why} ${are(watching)} watching.`;
+  return `${why}. ${are(watching)} watching`;
 }
 
 export function whoWeWaitFor({ holds }, me) {
