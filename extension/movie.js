@@ -485,6 +485,7 @@
     if (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && el.type !== 'range') return;
     e.preventDefault();
     e.stopImmediatePropagation();
+    overlay.wake();
     send({ t: e.shiftKey ? 'camera' : 'mic' });
   }, true);
 

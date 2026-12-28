@@ -183,6 +183,10 @@ class Friend {
   }
 
   overlay(selector) { return this.movie.locator('backrow-overlay').locator(selector); }
+  // One of the small buttons over the movie, which have a name but no words.
+  control(name) { return this.movie.locator('backrow-overlay').getByRole('button', { name, exact: true }); }
+  // How visible a part of the overlay is, from '0' to '1'.
+  opacity(selector) { return this.overlay(selector).evaluate((e) => getComputedStyle(e).opacity); }
   standin(what, ...args) { return this.movie.evaluate(([w, a]) => window.standin[w](...a), [what, args]); }
 
   async reach() {

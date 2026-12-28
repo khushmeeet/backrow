@@ -60,7 +60,7 @@ Setup happens once per person: install the extension, then allow it on Netflix, 
 - The movie drops to 35% volume while a friend speaks, then returns gently. This can be turned off.
 - Friends and the movie have separate volume sliders, on the room page and over the movie.
 - **V** mutes and unmutes from the movie tab, and Shift+V turns the camera on or off. “You’re muted” stays on screen while the microphone is off.
-- Faces sit in the bottom right corner. They fade after six quiet seconds, grow when the movie is paused, and can be hidden. The controls show when the mouse moves, above the site’s own.
+- Faces sit in a column halfway down the right edge, clear of the site’s own controls. They fade after six quiet seconds, grow when the movie is paused, and can be hidden. Small buttons show under them when the mouse moves; one opens the volumes.
 - Headphones are recommended. On speakers, the microphone picks up the movie and sends it to everyone late.
 
 ## Chrome and Safari

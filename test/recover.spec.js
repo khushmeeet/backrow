@@ -370,12 +370,13 @@ test('after a volume slider, the keyboard goes back to the player', async ({ fri
   await ana.watch();
   await ana.movie.evaluate(() => { window.keys = []; addEventListener('keydown', (e) => window.keys.push(e.code)); });
   await ana.reach();
+  await ana.control('Sound').click();
   await ana.overlay('input').nth(1).click();
   await ana.movie.mouse.move(300, 300);
   await expect(ana.overlay('input').nth(1)).not.toBeFocused();
   await ana.movie.keyboard.press('Space');
   expect(await ana.movie.evaluate(() => window.keys)).toEqual(['Space']);
-  await expect.poll(() => ana.overlay('.panel').evaluate((d) => getComputedStyle(d).opacity)).toBe('0');
+  await expect.poll(() => ana.opacity('.tools')).toBe('0');
 });
 
 test('a title put on while someone’s connection was down still opens for them', async ({ friend }) => {

@@ -234,6 +234,11 @@ test('six friends all hear, see and watch together', async ({ friend }) => {
   await Promise.all(all.map((f) => f.watch()));
   await Promise.all(all.map((f) => f.room.getByRole('button', { name: 'Turn camera on' }).click()));
   for (const f of all) await expect(f.overlay('.face video.live')).toHaveCount(6);
+  // Six faces, at their largest, still leave the controls clear of the player's.
+  await all[0].movie.waitForTimeout(500); // until they're done growing
+  expect((await all[0].overlay('.face').first().boundingBox()).y).toBeGreaterThan(0);
+  const { y, height } = await all[0].overlay('.tools').boundingBox();
+  expect(y + height).toBeLessThanOrEqual(all[0].movie.viewportSize().height - 120);
   await all[5].room.getByRole('button', { name: 'Play' }).click();
   await Promise.all(all.map((f) => f.paused(false)));
   for (const f of all.slice(1)) await inStep(all[0], f);
@@ -427,6 +432,8 @@ test('over the movie: the dip, keys, faces and full screen', async ({ friend }) 
   await expect.poll(() => sam.player().then((p) => p.volume), { intervals: [100] }).toBeCloseTo(0.35, 1);
   expect((await ana.player()).volume).toBe(1);
   await expect.poll(() => sam.player().then((p) => p.volume), { intervals: [100] }).toBe(1);
+  await sam.reach();
+  await sam.control('Sound').click();
   await sam.overlay('input').nth(1).fill('0.5');
   await expect(sam.room.locator('#movie-volume')).toHaveValue('0.5');
   await sam.room.getByLabel('Quiet the movie').uncheck();
@@ -446,12 +453,13 @@ test('over the movie: the dip, keys, faces and full screen', async ({ friend }) 
   await sam.reach();
   await expect.poll(() => sam.movie.evaluate(() => {
     const host = document.querySelector('backrow-overlay');
-    const box = host.shadowRoot.querySelector('.panel').getBoundingClientRect();
-    return !!document.fullscreenElement && document.elementFromPoint(box.x + 20, box.y + 20) === host;
+    const box = host.shadowRoot.querySelector('.group').getBoundingClientRect();
+    return !!document.fullscreenElement && document.elementFromPoint(box.x + 14, box.y + 13) === host;
   })).toBe(true);
-  await sam.overlay('button').getByText('Hide faces').click();
-  await expect(face).toHaveCount(0);
-  await sam.overlay('button').getByText('Show faces').click();
+  await sam.control('Hide faces').click();
+  await expect(face).toBeHidden();
+  await sam.control('Show faces').click();
+  await expect(face).toBeVisible();
   await expect(face.locator('video')).toHaveClass('live');
   await sam.movie.evaluate(() => document.exitFullscreen());
 
@@ -468,8 +476,8 @@ test('over the movie: the dip, keys, faces and full screen', async ({ friend }) 
   await ana.room.getByRole('button', { name: 'Turn camera off' }).click();
   await expect(sam.overlay('.face')).toHaveCount(1);
   await sam.reach();
-  await sam.overlay('button').getByText('Hide faces').click();
-  await expect(sam.overlay('.face')).toHaveCount(0);
+  await sam.control('Hide faces').click();
+  await expect(sam.overlay('.face')).toBeHidden();
 });
 
 test('faces fade once it’s quiet, and the player’s own volume is followed', async ({ friend }) => {
@@ -482,7 +490,7 @@ test('faces fade once it’s quiet, and the player’s own volume is followed', 
   await ana.room.getByRole('button', { name: 'Play' }).click();
   await ana.paused(false);
 
-  const shown = () => ana.overlay('.faces').evaluate((f) => getComputedStyle(f).opacity);
+  const shown = () => ana.opacity('.faces');
   await ana.reach();
   await expect.poll(shown).toBe('1');
   await ana.movie.waitForTimeout(3000);
@@ -794,8 +802,8 @@ test('while the controls are hidden, the mouse goes to the player', async ({ fri
   await ana.put(CLIP);
   await ana.watch();
   await ana.reach();
-  const mute = ana.overlay('button').getByText('Mute');
-  const shown = () => ana.overlay('.panel').evaluate((p) => getComputedStyle(p).opacity);
+  const mute = ana.control('Mute');
+  const shown = () => ana.opacity('.tools');
   await expect.poll(shown).toBe('1');
   await expect.poll(shown).toBe('0');
   await ana.movie.waitForTimeout(300); // until it's done moving
@@ -806,6 +814,35 @@ test('while the controls are hidden, the mouse goes to the player', async ({ fri
   await expect.poll(shown).toBe('1');
   await mute.click();
   await expect(ana.person('Ana').getByLabel('muted')).toBeVisible();
+});
+
+test('over the movie, the volumes stay open while the mouse is on them, and being muted stays on screen', async ({ friend }) => {
+  const ana = await friend('Ana');
+  await ana.comeIn();
+  await ana.put(CLIP);
+  await ana.watch();
+  const friends = ana.overlay('input').first();
+  await ana.reach();
+  await expect(friends).toBeHidden();
+  await ana.control('Sound').click();
+  await expect(ana.control('Sound')).toHaveAttribute('aria-expanded', 'true');
+  await friends.hover();
+  await ana.movie.waitForTimeout(4000);
+  await expect(friends).toBeVisible();
+  expect(await ana.opacity('.tools')).toBe('1');
+  await ana.reach();
+  await expect(friends).toBeHidden(); // they close as the controls go
+  await expect.poll(() => ana.opacity('.tools')).toBe('0');
+
+  await expect(ana.overlay('.muted')).toBeHidden();
+  await ana.movie.keyboard.press('v');
+  await expect(ana.control('Unmute')).toBeVisible();
+  await expect(ana.overlay('.muted')).toHaveText('You’re muted · V to talk');
+  await expect.poll(() => ana.opacity('.muted')).toBe('0'); // the button says so
+  await expect.poll(() => ana.opacity('.muted')).toBe('1');
+  await ana.reach();
+  await ana.control('Unmute').click();
+  await expect(ana.overlay('.muted')).toBeHidden();
 });
 
 test('a title with no artwork shows its own service’s icon', async ({ friend }) => {
