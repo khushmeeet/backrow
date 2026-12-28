@@ -130,7 +130,7 @@ The server is one Go program with no database. A small file keeps the room’s k
 
 **Web first.** Backrow starts with Chrome and Safari on a computer. Other platforms, such as TVs and phones, come once that works.
 
-**Version 0.4, built:** the permanent room, the call, Netflix and YouTube sync, the Backrow toolbar button, faces over the movie, the volume dip, and extension packages for Chrome and Safari.
+**Version 0.5, built:** the permanent room, the call, Netflix and YouTube sync, the Backrow toolbar button, faces over the movie, the volume dip, and extension packages for Chrome and Safari.
 
 **Next, in order:**
 
@@ -144,7 +144,7 @@ The server is one Go program with no database. A small file keeps the room’s k
 
 ## First test night
 
-Version 0.4 has only met stand-ins for Netflix and YouTube, in Chromium. These checks need real accounts and a friend.
+Version 0.5 has only met stand-ins for Netflix and YouTube, in Chromium. These checks need real accounts and a friend.
 
 - [ ] Netflix and YouTube open, start and jump correctly in Chrome
 - [ ] The same in Safari

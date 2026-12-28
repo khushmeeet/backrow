@@ -899,6 +899,7 @@ test('without leave to be on the site, nothing opens over the page that says so'
   await ana.put(FILM);
   await expect(ana.room.locator('#problem')).toContainText('Backrow isn’t allowed on Netflix yet');
   await expect(ana.person('Ana')).toContainText('Not watching');
+  await ana.room.waitForTimeout(1500); // a tab would have opened by now
   expect(ana.movie).toBeUndefined();
   await worker.evaluate(() => { chrome.permissions.contains = async () => true; });
   await ana.go();
