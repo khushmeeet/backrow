@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { test, expect, inStep } from './friends.js';
 
 const CLIP = 'https://youtu.be/aaaaaaaaaaa';
@@ -261,9 +263,13 @@ for (const [site, link] of [['YouTube', CLIP], ['Netflix', FILM]]) {
     await ana.movie.waitForTimeout(1500);
     await ana.movie.evaluate(() => document.querySelector('video').pause()); // in the player itself
     await sam.paused(true);
+    await expect(ana.room.locator('#status')).toHaveText('You paused it.');
+    await expect(sam.room.locator('#status')).toHaveText('Ana paused it.');
     await sam.movie.waitForTimeout(1000);
     await sam.standin('seek', 300);
     await expect.poll(async () => Math.abs((await ana.player()).at - 300)).toBeLessThan(1);
+    await expect(ana.room.locator('#status')).toHaveText('Sam went to 5:00.');
+    await expect(sam.room.locator('#status')).toHaveText('You went to 5:00.');
     await sam.movie.waitForTimeout(1000);
     await sam.movie.evaluate(() => document.querySelector('video').play());
     await ana.paused(false);
@@ -818,6 +824,38 @@ test('a title with no artwork shows its own service’s icon', async ({ friend }
   });
   expect(room[0]).toBe(104);
   expect(room[1]).toBeGreaterThan(20);
+});
+
+test('a title’s artwork is shown, and its service’s icon if that fails', async ({ friend, server }) => {
+  let there = true;
+  const service = createServer((req, res) => {
+    res.writeHead(there ? 200 : 404, { 'Content-Type': 'image/png' }).end(there ? readFileSync('web/icon.png') : '');
+  });
+  await new Promise((ok) => service.listen(0, '127.0.0.1', ok));
+  try {
+    await server.restartWith({ service: 'netflix', id: '80000001', title: 'A Film', picture: `http://127.0.0.1:${service.address().port}/a.png` });
+    // What's drawn: from where, whether it loaded, and whether it's treated as an icon.
+    const drawn = (f, id) => f.room.locator(id).evaluate((img) => [new URL(img.src).pathname, img.naturalWidth > 0, img.classList.contains('plain')]);
+    const artwork = [`${new URL(server.room).pathname}/picture/80000001`, true, false];
+    const icon = ['/static/netflix.svg', true, true];
+
+    const ana = await friend('Ana', { extension: false });
+    await ana.room.goto(server.room);
+    await expect(ana.room.locator('#door-title')).toHaveText('A Film');
+    await expect.poll(() => drawn(ana, '#door-picture')).toEqual(artwork);
+    await ana.comeIn();
+    await expect.poll(() => drawn(ana, '#picture')).toEqual(artwork);
+
+    there = false;
+    const sam = await friend('Sam', { extension: false });
+    await sam.room.goto(server.room);
+    await expect.poll(() => drawn(sam, '#door-picture')).toEqual(icon);
+    await sam.comeIn();
+    await expect.poll(() => drawn(sam, '#picture')).toEqual(icon);
+  } finally {
+    service.closeAllConnections();
+    service.close();
+  }
 });
 
 test('a link pasted a second time isn’t cleared by someone else’s choice', async ({ friend }) => {

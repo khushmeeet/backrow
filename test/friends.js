@@ -2,7 +2,7 @@
 // their own with the real extension in it.
 import { test as base, chromium, expect } from '@playwright/test';
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createTLS } from 'node:https';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -61,7 +61,14 @@ export const test = base.extend({
     });
     // As a crash would have it: no time to save anything. Answers with the room's link.
     const crash = async () => { await stop('SIGKILL'); return start(); };
-    await use({ url, room: await start(), dir, standins, crash });
+    // Starts again with something else on.
+    const restartWith = async (media) => {
+      await stop();
+      const saved = JSON.parse(readFileSync(path.join(dir, 'room.json')));
+      writeFileSync(path.join(dir, 'room.json'), JSON.stringify({ ...saved, media }));
+      return start();
+    };
+    await use({ url, room: await start(), dir, standins, crash, restartWith });
     await stop();
     rmSync(dir, { recursive: true, force: true });
   },
