@@ -35,10 +35,13 @@
     }
     if (resumeAt) standin.seek(resumeAt);
     video.play().catch(() => {});
+    standin.loaded = true;
   }
 
   const standin = {
     error: '',
+    loaded: false, // has gone where it likes to start, and tried to play
+    adsCounted: 0, // seconds of ads Netflix's video element counts and its player doesn't
     async stall(on) {
       await each((b, file) => (on ? b.remove(video.currentTime + 1, Infinity) : b.appendBuffer(file)));
     },
@@ -69,10 +72,10 @@
 
   if (netflix) {
     const player = {
-      seek: (ms) => standin.seek(ms / 1000),
+      seek: (ms) => standin.seek(ms / 1000 + standin.adsCounted),
       play: () => video.play().catch(() => {}),
       pause: () => video.pause(),
-      getCurrentTime: () => Math.round(video.currentTime * 1000),
+      getCurrentTime: () => Math.round((video.currentTime - standin.adsCounted) * 1000),
     };
     window.netflix = { appContext: { state: { playerApp: { getAPI: () => ({
       videoPlayer: {

@@ -62,9 +62,9 @@ Everything that depends on how they're built is in [`extension/player.js`](exten
 ```sh
 go test ./...             # the rules and the server
 npm install && npm test   # whole browsers with the real extension; also needs ffmpeg and openssl
-npm run check:youtube     # two browsers on the real youtube.com
+npm run check:youtube     # two browsers on the real youtube.com; fails if YouTube has changed under us
 ```
 
-`npm test` runs against stand-ins for Netflix and YouTube (`test/standin.js`). They play through MediaSource like the real sites, but they can't tell you when a real site changes.
+`npm test` runs against stand-ins for Netflix and YouTube (`test/standin.js`). They play through MediaSource like the real sites, but they can't tell you when a real site changes: `npm run check:youtube` does that for YouTube, and Netflix needs a person with an account.
 
 GitHub runs the first two on every pull request to `main` ([`test.yml`](.github/workflows/test.yml)).

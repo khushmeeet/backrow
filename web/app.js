@@ -76,7 +76,8 @@ function fromServer(m) {
         asked = '';
       }
       state = m;
-      if (me) call.sync(m.members.map((p) => p.id));
+      // Not from a seat that's gone, as after a restart: a new one is on its way.
+      if (m.members.some((p) => p.id === me)) call.sync(m.members.map((p) => p.id));
       draw();
       break;
     case 'clock':

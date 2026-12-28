@@ -9,10 +9,11 @@ export class Voices {
 
   // start has to come from a click, or browsers keep the audio clock stopped.
   start() {
-    this.#ctx = new AudioContext();
-    this.#ready = this.#ctx.audioWorklet.addModule('/static/voice-worklet.js');
-    this.#ctx.resume();
-    this.#ctx.onstatechange = () => { if (this.#ctx.state !== 'running' && this.#ctx.state !== 'closed') this.#ctx.resume(); };
+    const ctx = this.#ctx = new AudioContext();
+    this.#ready = ctx.audioWorklet.addModule('/static/voice-worklet.js');
+    ctx.resume();
+    // Closing it is a change too, and arrives after stop() has let go of it.
+    ctx.onstatechange = () => { if (ctx === this.#ctx && ctx.state !== 'running') ctx.resume(); };
     return this.#ready;
   }
 

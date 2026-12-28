@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -102,6 +103,9 @@ func TestARoomOverTheWire(t *testing.T) {
 	ana.send(msg{"t": "put", "link": "https://youtu.be/aaaaaaaaaaa"}) // hasn't come in: ignored
 	ana.enter("  Ana   B ")
 	you := sam.enter("Sam")
+	if ice := fmt.Sprint(you["ice"]); !strings.Contains(ice, "stun:") {
+		t.Fatalf("told to connect through %s", ice)
+	}
 
 	ana.send(msg{"t": "put", "link": "nonsense"})
 	if e := ana.kind("error"); e["code"] != "link" {
@@ -225,6 +229,118 @@ func TestASlowRelayDoesNotCostTheSeat(t *testing.T) {
 	}
 }
 
+// A connection can die without either end hearing of it, so the seat may still
+// look taken when its owner comes back.
+func TestComingBackBeforeTheOldConnectionIsGone(t *testing.T) {
+	s := newServer(t)
+	old := s.dial()
+	you := old.enter("Sam")
+	back := s.dial()
+	back.send(msg{"t": "enter", "name": "Sam", "token": you["token"]})
+	if w := back.kind("welcome"); w["you"] != you["you"] {
+		t.Fatalf("came back as someone else: %v", w)
+	}
+	for {
+		if _, _, err := old.Read(old.ctx); err != nil {
+			break
+		}
+	}
+	if old.ctx.Err() != nil {
+		t.Fatal("the old connection was left open")
+	}
+	// Losing the old one mustn't look like Sam dropping again.
+	for range 100 {
+		s.hub.mu.Lock()
+		conns := len(s.hub.conns)
+		s.hub.mu.Unlock()
+		if conns == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	s.hub.mu.Lock()
+	defer s.hub.mu.Unlock()
+	if v := s.hub.room.view(time.Now()); len(s.hub.conns) != 1 || len(v.Members) != 1 || !v.Members[0].Here {
+		t.Fatalf("%d connections, members %+v", len(s.hub.conns), v.Members)
+	}
+}
+
+func TestWhoIsTurnedAwayAtTheDoor(t *testing.T) {
+	s := newServer(t)
+	var last *client
+	for i := range maxPeople {
+		last = s.dial()
+		last.enter(fmt.Sprint("p", i))
+	}
+	late := s.dial()
+	late.send(msg{"t": "enter", "name": "Late"})
+	if e := late.kind("error"); e["code"] != "full" {
+		t.Fatalf("a seventh person got %v", e)
+	}
+	last.send(msg{"t": "leave"})
+	late.until("room for one more", func(m map[string]any) bool { return m["t"] == "state" && m["full"] == false })
+	late.send(msg{"t": "enter", "name": "  "})
+	if e := late.kind("error"); e["code"] != "name" {
+		t.Fatalf("someone with no name got %v", e)
+	}
+	late.enter("Late") // the same connection can try again
+}
+
+func TestSomeoneTooFarBehindIsCutOff(t *testing.T) {
+	cut := false
+	c := &conn{out: make(chan []byte, 2), cancel: func() { cut = true }}
+	h := new(Hub)
+	h.send(c, 1)
+	h.send(c, 2)
+	if cut {
+		t.Fatal("cut off while there was still room")
+	}
+	h.send(c, 3) // it mustn't wait: the whole room is behind this
+	if !cut {
+		t.Fatal("still connected, and missing a message")
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestLookingUpATitle(t *testing.T) {
+	was := titleClient.Transport
+	t.Cleanup(func() { titleClient.Transport = was })
+	for _, c := range []struct {
+		media      Media
+		status     int
+		body, want string
+	}{
+		{clip, 200, `{"title":"Tom &amp; Jerry"}`, "Tom & Jerry"},
+		{clip, 200, `not JSON`, ""},
+		{clip, 404, `{"title":"Not Found"}`, ""},
+		{clip, 200, `{"title":"` + strings.Repeat("é", 200) + `"}`, strings.Repeat("é", 139) + "…"},
+		{film, 200, `<title>Watch A Film | Netflix Official Site</title>`, "A Film"},
+		{film, 500, `<title>Watch A Film | Netflix Official Site</title>`, ""},
+	} {
+		var asked *url.URL
+		titleClient.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+			asked = r.URL
+			return &http.Response{StatusCode: c.status, Body: io.NopCloser(strings.NewReader(c.body)), Request: r}, nil
+		})
+		if got := lookUpTitle(t.Context(), c.media); got != c.want {
+			t.Errorf("%s, %d %.40s: %q, want %q", c.media.Service, c.status, c.body, got, c.want)
+		}
+		if c.media == film && asked.String() != "https://www.netflix.com/title/80000001" {
+			t.Errorf("asked %s", asked)
+		}
+		if c.media == clip && (asked.Host != "www.youtube.com" || asked.Query().Get("url") != "https://www.youtube.com/watch?v=aaaaaaaaaaa") {
+			t.Errorf("asked %s", asked)
+		}
+	}
+	titleClient.Transport = roundTrip(func(*http.Request) (*http.Response, error) { return nil, io.ErrUnexpectedEOF })
+	if got := lookUpTitle(t.Context(), clip); got != "" {
+		t.Errorf("with no answer: %q", got)
+	}
+}
+
 func TestRoomAddressIsWrittenAsBrowsersDo(t *testing.T) {
 	for in, want := range map[string]string{
 		"https://Backrow.Party":      "https://backrow.party",
@@ -335,6 +451,83 @@ func TestExtensionPackages(t *testing.T) {
 			t.Errorf("%s config.js = %s", browser, read("config.js"))
 		}
 	}
+}
+
+func TestWhatBrowsersMayDoWithAPage(t *testing.T) {
+	s := newServer(t)
+	get := func(u, tag string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequest("GET", u, nil)
+		req.Header.Set("If-None-Match", tag)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res
+	}
+	h := get(s.room, "").Header
+	if !strings.Contains(h.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		t.Error("another site may put the room inside its own page")
+	}
+	if h.Get("X-Content-Type-Options") != "nosniff" {
+		t.Error("browsers may guess what a file is")
+	}
+	// Browsers ask each time, and are only sent what changed.
+	first := get(s.http.URL+"/static/app.js", "")
+	if first.StatusCode != 200 || first.Header.Get("Cache-Control") != "no-cache" {
+		t.Fatalf("app.js: %s %v", first.Status, first.Header)
+	}
+	if r := get(s.http.URL+"/static/app.js", first.Header.Get("ETag")); r.StatusCode != 304 {
+		t.Errorf("app.js when it hasn't changed: %s, want 304", r.Status)
+	}
+	if r := get(s.http.URL+"/static/app.js", `"an old one"`); r.StatusCode != 200 {
+		t.Errorf("app.js when it has changed: %s, want 200", r.Status)
+	}
+}
+
+func TestThePlaceIsWrittenDownAsTheMovieRuns(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "room.json")
+	synctest.Test(t, func(t *testing.T) {
+		saved := func() float64 {
+			t.Helper()
+			s, err := OpenStore(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return s.Room().pos
+		}
+		store, err := OpenStore(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hub := NewHub(store, new(Relay).ICE, nil)
+		ctx, stop := context.WithCancel(t.Context())
+		go hub.Keep(ctx)
+
+		hub.mu.Lock()
+		ana, err := hub.room.enter("ana", "token", "Ana")
+		if err != nil {
+			t.Fatal(err)
+		}
+		hub.room.put(film, time.Now())
+		hub.room.watch(ana, true, time.Now())
+		hub.room.status(ana, film.ID, blockNone, true, 0, time.Now())
+		hub.room.play(time.Now())
+		hub.mu.Unlock()
+
+		time.Sleep(61 * time.Second) // a crash now loses two seconds at most
+		synctest.Wait()
+		if got := saved(); got < 58 || got > 61 {
+			t.Errorf("61 s in, the file says %.1f", got)
+		}
+		time.Sleep(900 * time.Millisecond) // between two looks
+		stop()
+		synctest.Wait()
+		if got := saved(); got < 61 {
+			t.Errorf("stopped at 61.9 s, and the file says %.1f", got)
+		}
+	})
 }
 
 func TestDamagedFileIsNotReplaced(t *testing.T) {

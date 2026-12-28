@@ -48,15 +48,34 @@ export const test = base.extend({
     const args = ['-addr', `localhost:${port}`, '-url', url, '-data', path.join(dir, 'room.json')];
     execFileSync(BIN, [...args, 'extension', dir], { stdio: 'ignore' });
     // The dead proxy keeps title lookups from reaching the real services.
-    const proc = spawn(BIN, args, { env: { ...process.env, HTTPS_PROXY: 'http://127.0.0.1:9' } });
-    const room = await new Promise((ok, fail) => {
+    let proc;
+    const start = () => new Promise((ok, fail) => {
+      proc = spawn(BIN, args, { env: { ...process.env, HTTPS_PROXY: 'http://127.0.0.1:9' } });
       proc.stderr.on('data', (b) => { const m = /Your room: (\S+)/.exec(b); if (m) ok(m[1]); });
       proc.on('exit', (code) => fail(new Error(`the server stopped: ${code}`)));
     });
-    await use({ url, room, dir, standins });
-    proc.removeAllListeners('exit');
-    await new Promise((ok) => { proc.on('exit', ok); proc.kill(); });
+    const stop = (signal) => new Promise((ok) => {
+      proc.removeAllListeners('exit');
+      proc.on('exit', ok);
+      proc.kill(signal);
+    });
+    // As a crash would have it: no time to save anything. Answers with the room's link.
+    const crash = async () => { await stop('SIGKILL'); return start(); };
+    await use({ url, room: await start(), dir, standins, crash });
+    await stop();
     rmSync(dir, { recursive: true, force: true });
+  },
+
+  // A relay of our own, and the login for it.
+  relay: async ({}, use) => {
+    const proc = spawn(path.resolve('test/.tmp/relay'));
+    const at = await new Promise((ok, fail) => {
+      proc.stdout.on('data', (b) => ok(String(b).trim()));
+      proc.on('error', fail);
+      proc.on('exit', (code) => fail(new Error(`the relay stopped: ${code}`)));
+    });
+    await use({ urls: [`turn:${at}?transport=udp`], username: 'friend', credential: 'secret' });
+    proc.kill();
   },
 
   friend: async ({ server }, use, info) => {
@@ -67,7 +86,8 @@ export const test = base.extend({
       all.push(f);
       return f;
     });
-    if (info.status !== info.expectedStatus) {
+    const uncaught = all.flatMap((f) => f.uncaught);
+    if (info.status !== info.expectedStatus || uncaught.length) {
       for (const f of all) {
         for (const [i, p] of f.context.pages().entries()) {
           await info.attach(`${f.name}-${i}`, { body: await p.screenshot().catch(() => Buffer.from('')), contentType: 'image/png' });
@@ -76,11 +96,13 @@ export const test = base.extend({
       }
     }
     await Promise.all(all.map((f) => f.context.close()));
+    expect(uncaught, 'errors nobody caught in a page').toEqual([]);
   },
 });
 
 class Friend {
   log = [];
+  uncaught = [];
   constructor(name, server) { Object.assign(this, { name, server }); }
 
   async open({ talking, extension }) {
@@ -106,7 +128,10 @@ class Friend {
 
   #watchLog(p) {
     p.on('console', (m) => { if (['error', 'warning'].includes(m.type())) this.log.push(`${m.type()}: ${m.text()}`); });
-    p.on('pageerror', (e) => this.log.push(`uncaught: ${e.stack}`));
+    p.on('pageerror', (e) => {
+      this.log.push(`uncaught: ${e.stack}`);
+      this.uncaught.push(`${this.name}: ${e.stack}`);
+    });
   }
 
   async comeIn() {
@@ -155,8 +180,10 @@ class Friend {
 }
 
 // How far apart two players are, in seconds, allowing for asking at different times.
+// Two that are stopped at the same spot aren't in step: nothing is playing.
 export async function apart(a, b) {
   const [x, y] = await Promise.all([a.player(), b.player()]);
+  if (x.paused || y.paused) return Infinity;
   return Math.abs((x.at - x.now / 1000) - (y.at - y.now / 1000));
 }
 // Each player may be 0.12 s off the room before it's corrected (NUDGE in movie.js),

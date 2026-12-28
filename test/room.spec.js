@@ -28,6 +28,37 @@ test('friends come in, hear and see each other, without the extension', async ({
   await expect(ana.room.locator('.person')).toHaveCount(1);
 });
 
+test('muting stops the sound itself, not only the label', async ({ friend }) => {
+  const [ana, sam] = await Promise.all([friend('Ana', { extension: false }), friend('Sam', { talking: true, extension: false })]);
+  await Promise.all([ana.comeIn(), sam.comeIn()]);
+  const heard = ana.room.locator('.person.speaking', { hasText: 'Sam' }); // from the sound that arrives
+  await expect(heard).toBeVisible();
+  await sam.room.getByRole('button', { name: 'Mute', exact: true }).click();
+  await expect(heard).toHaveCount(0);
+  // Sam talks for two seconds in every eight, so this is longer than any gap.
+  await expect(heard.waitFor({ timeout: 9000 })).rejects.toThrow(/Timeout/);
+  await sam.room.getByRole('button', { name: 'Unmute' }).click();
+  await expect(heard).toBeVisible();
+});
+
+test('the friends’ volume slider changes how loud friends are', async ({ friend }) => {
+  const [ana, sam] = await Promise.all([friend('Ana', { extension: false }), friend('Sam', { extension: false })]);
+  await ana.room.addInitScript(() => {
+    const Real = window.Audio;
+    window.sounds = [];
+    window.Audio = function () { const a = new Real(); window.sounds.push(a); return a; };
+  });
+  const loud = () => ana.room.evaluate(() => window.sounds.filter((a) => a.srcObject).map((a) => a.volume));
+  await Promise.all([ana.comeIn(), sam.comeIn()]);
+  await expect.poll(loud).toEqual([1]);
+  await ana.room.locator('#friends-volume').fill('0.3');
+  await expect.poll(loud).toEqual([0.3]);
+  await sam.room.goto('about:blank');
+  await expect(ana.room.locator('.person')).toHaveCount(1);
+  await sam.comeIn(); // whoever comes in later is as loud
+  await expect.poll(loud).toEqual([0.3]);
+});
+
 // Chrome drops a call whose first offers cross, so nobody may offer twice over.
 test('friends who come in at the same instant all get through', async ({ friend }) => {
   const all = await Promise.all(['Ana', 'Sam', 'Lee'].map((n) => friend(n, { extension: false })));
@@ -68,6 +99,142 @@ test('cameras get through even when the notes about them are lost', async ({ fri
     const picture = f.room.locator('.person', { hasText: other }).locator('video');
     await expect.poll(() => picture.evaluate((v) => v.videoWidth), { message: `${f.name} sees ${other}` }).toBeGreaterThan(0);
   }
+});
+
+// Everyone's computer keeps its own time, and some are well off.
+test('friends whose clocks are wrong still play in step', async ({ friend }) => {
+  const [ana, sam] = await Promise.all([friend('Ana'), friend('Sam')]);
+  // A server that's this much ahead looks the same as a computer that's behind.
+  for (const [f, off] of [[ana, 20_000], [sam, -20_000]]) {
+    await f.room.routeWebSocket(/\/ws$/, (ws) => {
+      ws.connectToServer().onMessage((data) => {
+        const m = JSON.parse(data);
+        if (m.t === 'time') m.s += off;
+        if (m.t === 'state') m.at += off;
+        ws.send(JSON.stringify(m));
+      });
+    });
+  }
+  await Promise.all([ana.comeIn(), sam.comeIn()]);
+  await ana.put(CLIP);
+  await Promise.all([ana.watch(), sam.watch()]);
+  await ana.room.getByRole('button', { name: 'Play' }).click();
+  await Promise.all([ana.paused(false), sam.paused(false)]);
+  await ana.movie.waitForTimeout(2000); // both begin at 0:00, so they'd look in step at first
+  await inStep(ana, sam);
+  await sam.standin('seek', 300);
+  await expect.poll(async () => Math.abs((await ana.player()).at - 300)).toBeLessThan(2);
+  await inStep(ana, sam);
+  await expect(ana.room.locator('#on-status')).toContainText('Playing · 5:');
+});
+
+// Chrome doesn't announce a friend's picture if our own camera is added while
+// their offer is being taken in.
+test('cameras turned on at the same moment both get through', async ({ friend }) => {
+  const [ana, sam] = await Promise.all([friend('Ana', { extension: false }), friend('Sam', { extension: false })]);
+  await sam.room.addInitScript(() => {
+    const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async (c) => {
+      const s = await real(c);
+      if (c.video) await new Promise((ok) => { window.cameraReady = ok; });
+      return s;
+    };
+    const Real = window.RTCPeerConnection;
+    window.RTCPeerConnection = class extends Real {
+      setRemoteDescription(d) {
+        const done = super.setRemoteDescription(d);
+        if (d.type === 'offer' && d.sdp.includes('m=video')) window.cameraReady();
+        return done;
+      }
+    };
+  });
+  await Promise.all([ana.comeIn(), sam.comeIn()]);
+  for (const f of [ana, sam]) await expect(f.room.locator('.person')).toHaveCount(2);
+  for (const f of [ana, sam]) await expect(f.room.locator('#people')).not.toContainText('Connecting');
+  await sam.room.getByRole('button', { name: 'Turn camera on' }).click();
+  await expect.poll(() => sam.room.evaluate(() => !!window.cameraReady)).toBe(true);
+  await ana.room.getByRole('button', { name: 'Turn camera on' }).click();
+  for (const [f, other] of [[ana, 'Sam'], [sam, 'Ana']]) {
+    const picture = f.room.locator('.person', { hasText: other }).locator('video');
+    await expect.poll(() => picture.evaluate((v) => v.videoWidth), { message: `${f.name} sees ${other}` }).toBeGreaterThan(0);
+  }
+});
+
+// An offer goes out again when its answer is slow. Here it comes round just as
+// Sam's camera is added, after the first answer has settled things for Ana.
+test('a camera isn’t lost when an offer comes twice', async ({ friend }) => {
+  const [ana, sam] = await Promise.all([friend('Ana', { extension: false }), friend('Sam', { extension: false })]);
+  await sam.room.addInitScript(() => {
+    let again = () => {};
+    const Socket = window.WebSocket;
+    window.WebSocket = class extends Socket {
+      constructor(...a) {
+        super(...a);
+        this.addEventListener('message', ({ data }) => {
+          const { description } = JSON.parse(data).data ?? {};
+          if (description?.type === 'offer' && description.sdp.includes('m=video')) again = () => { window.cameTwice = true; this.onmessage({ data }); };
+        });
+      }
+    };
+    const { addTrack } = RTCPeerConnection.prototype;
+    RTCPeerConnection.prototype.addTrack = function (track, ...streams) {
+      const sender = addTrack.call(this, track, ...streams);
+      if (track.kind === 'video') again();
+      return sender;
+    };
+  });
+  await Promise.all([ana.comeIn(), sam.comeIn()]);
+  for (const f of [ana, sam]) await expect(f.room.locator('.person')).toHaveCount(2);
+  for (const f of [ana, sam]) await expect(f.room.locator('#people')).not.toContainText('Connecting');
+  for (const [f, other] of [[ana, sam], [sam, ana]]) {
+    await f.room.getByRole('button', { name: 'Turn camera on' }).click();
+    const picture = other.room.locator('.person', { hasText: f.name }).locator('video');
+    await expect.poll(() => picture.evaluate((v) => v.videoWidth), { message: `${other.name} sees ${f.name}` }).toBeGreaterThan(0);
+  }
+  expect(await sam.room.evaluate(() => window.cameTwice)).toBe(true);
+});
+
+test('a call gets through when only the relay can carry it, and cameras leave room for the movie', async ({ friend, relay }) => {
+  const [ana, sam] = await Promise.all([friend('Ana', { talking: true, extension: false }), friend('Sam', { extension: false })]);
+  for (const f of [ana, sam]) {
+    await f.room.routeWebSocket(/\/ws$/, (ws) => {
+      ws.connectToServer().onMessage((data) => {
+        const m = JSON.parse(data);
+        ws.send(JSON.stringify(m.t === 'welcome' ? { ...m, ice: [relay] } : m));
+      });
+    });
+    await f.room.addInitScript(() => {
+      const Real = window.RTCPeerConnection;
+      window.RTCPeerConnection = class extends Real {
+        constructor(c) { super({ ...c, iceTransportPolicy: 'relay' }); window.friend = this; } // as if every direct way were blocked
+      };
+    });
+  }
+  await Promise.all([ana.comeIn(), sam.comeIn()]);
+  await expect(sam.room.locator('.person.speaking', { hasText: 'Ana' })).toBeVisible();
+  await ana.room.getByRole('button', { name: 'Turn camera on' }).click();
+  const picture = sam.room.locator('.person', { hasText: 'Ana' }).locator('video');
+  await expect.poll(() => picture.evaluate((v) => v.videoWidth)).toBeGreaterThan(0);
+  expect(await ana.room.evaluate(() => window.friend.getSenders()
+    .find((s) => s.track?.kind === 'video').getParameters().encodings[0].maxBitrate)).toBe(350_000);
+});
+
+test('six friends all hear, see and watch together', async ({ friend }) => {
+  test.slow(); // six whole browsers
+  const all = await Promise.all(['Ana', 'Sam', 'Lee', 'Bo', 'Cy', 'Di'].map((n) => friend(n, { talking: n === 'Ana' })));
+  await Promise.all(all.map((f) => f.comeIn()));
+  for (const f of all) {
+    await expect(f.room.locator('.person')).toHaveCount(6);
+    await expect(f.room.locator('#people')).not.toContainText('Connecting');
+  }
+  await Promise.all(all.map((f) => expect(f.room.locator('.person.speaking', { hasText: 'Ana' })).toBeVisible()));
+  await all[0].put(CLIP);
+  await Promise.all(all.map((f) => f.watch()));
+  await Promise.all(all.map((f) => f.room.getByRole('button', { name: 'Turn camera on' }).click()));
+  for (const f of all) await expect(f.overlay('.face video.live')).toHaveCount(6);
+  await all[5].room.getByRole('button', { name: 'Play' }).click();
+  await Promise.all(all.map((f) => f.paused(false)));
+  for (const f of all.slice(1)) await inStep(all[0], f);
 });
 
 for (const [site, link] of [['YouTube', CLIP], ['Netflix', FILM]]) {
@@ -170,6 +337,40 @@ test('Netflix: a show opens the same episode for everyone, and the next one move
   await inStep(ana, sam);
 });
 
+test('Netflix: ads its video counts don’t put anyone out of step', async ({ friend }) => {
+  const [ana, sam] = await Promise.all([friend('Ana'), friend('Sam')]);
+  await Promise.all([ana.comeIn(), sam.comeIn()]);
+  await ana.put(FILM);
+  await Promise.all([ana.watch(), sam.watch()]);
+  await sam.movie.evaluate(() => { window.standin.adsCounted = 30; });
+  await ana.room.getByRole('button', { name: 'Play' }).click();
+  await Promise.all([ana.paused(false), sam.paused(false)]);
+  const ahead = async () => {
+    const [a, s] = await Promise.all([ana.player(), sam.player()]);
+    return (s.at - s.now / 1000) - (a.at - a.now / 1000);
+  };
+  await expect.poll(async () => Math.abs(await ahead() - 30), { message: 'seconds from where the ads put it' }).toBeLessThan(0.25);
+  await sam.movie.waitForTimeout(1000);
+  await sam.standin('seek', 330); // five minutes into the film
+  await expect.poll(async () => Math.abs((await ana.player()).at - 300)).toBeLessThan(2);
+  expect((await sam.player()).error).toBe('');
+});
+
+test('Netflix: the player says what it’s called', async ({ friend }) => {
+  const ana = await friend('Ana');
+  await ana.comeIn();
+  await ana.put(FILM);
+  await expect(ana.room.getByRole('heading', { name: 'A Netflix title' })).toBeVisible();
+  await ana.watch();
+  await ana.movie.evaluate(() => {
+    const title = document.createElement('div');
+    title.dataset.uia = 'video-title';
+    for (const s of ['A Show', 'E1', 'The First One']) title.append(Object.assign(document.createElement('span'), { textContent: s }));
+    document.body.append(title);
+  });
+  await expect(ana.room.getByRole('heading', { name: 'A Show · E1 · The First One' })).toBeVisible();
+});
+
 test('YouTube: another video moves everyone, and the end stops instead of autoplaying', async ({ friend }) => {
   const [ana, sam] = await Promise.all([friend('Ana'), friend('Sam')]);
   await Promise.all([ana.comeIn(), sam.comeIn()]);
@@ -179,7 +380,7 @@ test('YouTube: another video moves everyone, and the end stops instead of autopl
   // A click before then is undone as the tab being on the wrong video.
   await expect.poll(() => ana.movie.evaluate(() => {
     const v = document.querySelector('video');
-    return v.played.length > 0 && v.paused && v.currentTime < 1;
+    return window.standin.loaded && v.paused && v.currentTime < 1;
   })).toBe(true);
   await ana.movie.locator('#next').click();
   await expect.poll(() => sam.movie.url()).toContain('bbbbbbbbbbb');
@@ -262,6 +463,31 @@ test('over the movie: the dip, keys, faces and full screen', async ({ friend }) 
   await expect(sam.overlay('.face')).toHaveCount(0);
 });
 
+test('faces fade once it’s quiet, and the player’s own volume is followed', async ({ friend }) => {
+  const ana = await friend('Ana');
+  await ana.comeIn();
+  await ana.put(CLIP);
+  await ana.watch();
+  await ana.room.getByRole('button', { name: 'Turn camera on' }).click();
+  await expect(ana.overlay('.face video')).toHaveClass('live');
+  await ana.room.getByRole('button', { name: 'Play' }).click();
+  await ana.paused(false);
+
+  const shown = () => ana.overlay('.faces').evaluate((f) => getComputedStyle(f).opacity);
+  await ana.reach();
+  await expect.poll(shown).toBe('1');
+  await ana.movie.waitForTimeout(3000);
+  expect(await shown()).toBe('1'); // not yet
+  await expect.poll(shown).toBe('0');
+  await ana.reach();
+  await expect.poll(shown).toBe('1');
+
+  await ana.movie.evaluate(() => { document.querySelector('video').volume = 0.4; });
+  await expect(ana.room.locator('#movie-volume')).toHaveValue('0.4');
+  await ana.movie.waitForTimeout(1000);
+  expect((await ana.player()).volume).toBeCloseTo(0.4);
+});
+
 test('a video that won’t start without a click asks for one, and catches up', async ({ friend }) => {
   const [ana, sam] = await Promise.all([friend('Ana'), friend('Sam')]);
   await Promise.all([ana.comeIn(), sam.comeIn()]);
@@ -294,6 +520,132 @@ test('the toolbar button puts a video on and I’m in uses that tab', async ({ f
   await ana.watch();
   expect(ana.context.pages().length).toBe(before);
   await ana.paused(true);
+});
+
+test('the toolbar button opens the room if it isn’t open, and puts the video on', async ({ friend }) => {
+  const ana = await friend('Ana');
+  await ana.comeIn(); // so the extension knows where the room is
+  await ana.room.close();
+  const tab = await ana.context.newPage();
+  await tab.goto('https://www.youtube.com/shorts/aaaaaaaaaaa');
+  await tab.evaluate(() => { document.title = '(3) A short one - YouTube'; });
+  await ana.context.serviceWorkers()[0].evaluate(async () => {
+    const [t] = await chrome.tabs.query({ url: 'https://www.youtube.com/*' });
+    chrome.action.onClicked.dispatch(t);
+  });
+  const opened = () => ana.context.pages().find((p) => p.url() === ana.server.room);
+  await expect.poll(() => !!opened()).toBe(true);
+  ana.room = opened();
+  await ana.room.getByRole('button', { name: 'Come in' }).click();
+  await expect(ana.room.getByRole('heading', { name: 'A short one', exact: true })).toBeVisible();
+});
+
+test('the room’s own keys and buttons work, and a refused camera says so', async ({ friend }) => {
+  const [ana, sam] = await Promise.all([friend('Ana'), friend('Sam')]);
+  await ana.room.addInitScript(() => {
+    const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async (c) => {
+      if (c.video && !window.allowed) throw new DOMException('no', 'NotAllowedError');
+      return real(c);
+    };
+  });
+  await Promise.all([ana.comeIn(), sam.comeIn()]);
+  await ana.put(CLIP);
+  await Promise.all([ana.watch(), sam.watch()]);
+  const seen = sam.room.locator('.person', { hasText: 'Ana' });
+  await ana.room.bringToFront();
+
+  // V, but not while typing.
+  const link = ana.room.getByLabel('Put something on');
+  await link.press('v');
+  await expect(link).toHaveValue('v');
+  await link.fill('');
+  await link.blur();
+  await expect(ana.room.locator('#mic')).toHaveText('Mute');
+  await ana.room.keyboard.press('v');
+  await expect(seen).toContainText('Muted');
+  await ana.room.keyboard.press('v');
+  await expect(seen).not.toContainText('Muted');
+
+  await ana.room.keyboard.press('Shift+V');
+  await expect(ana.room.locator('#problem')).toContainText('didn’t allow the camera');
+  await expect(ana.overlay('.toast')).toContainText('The camera isn’t allowed');
+  await ana.room.evaluate(() => { window.allowed = true; });
+  await ana.room.keyboard.press('Shift+V');
+  await expect(ana.room.locator('#problem')).toBeHidden();
+  await expect(seen.locator('video')).toBeVisible();
+
+  await ana.room.getByRole('button', { name: 'Play' }).click();
+  await Promise.all([ana.paused(false), sam.paused(false)]);
+  await sam.standin('ad', true);
+  await expect(ana.room.locator('#hold')).toContainText('Waiting for Sam, who got an ad');
+  await ana.paused(true);
+  await ana.room.getByRole('button', { name: 'Keep playing' }).click();
+  await expect(ana.room.locator('#hold')).toBeHidden();
+  await ana.paused(false);
+
+  await ana.room.getByRole('button', { name: 'Leave the movie' }).click();
+  await expect(ana.movie.locator('backrow-overlay')).toHaveCount(0);
+  await expect(ana.room.getByRole('button', { name: 'I’m in' })).toBeVisible();
+  await expect(seen).not.toContainText('Watching');
+});
+
+test('a name and the volumes are remembered', async ({ friend }) => {
+  const ana = await friend('Ana', { extension: false });
+  await ana.comeIn();
+  await ana.room.locator('#friends-volume').fill('0.3');
+  await ana.room.locator('#movie-volume').fill('0.6');
+  await ana.room.getByLabel('Quiet the movie').uncheck();
+  await ana.room.reload();
+  await expect(ana.room.getByLabel('Your name')).toHaveValue('Ana');
+  await ana.room.getByRole('button', { name: 'Come in' }).click();
+  await expect(ana.room.locator('#room')).toBeVisible();
+  await expect(ana.room.locator('#friends-volume')).toHaveValue('0.3');
+  await expect(ana.room.locator('#movie-volume')).toHaveValue('0.6');
+  await expect(ana.room.getByLabel('Quiet the movie')).not.toBeChecked();
+});
+
+test('each browser is told how to set itself up', async ({ friend }) => {
+  const ana = await friend('Ana', { extension: false });
+  const cdp = await ana.context.newCDPSession(ana.room);
+  const safari = (system, more = '') => `Mozilla/5.0 (${system}) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 ${more}Safari/605.1.15`;
+  const mac = safari('Macintosh; Intel Mac OS X 10_15_7');
+  for (const [name, userAgent, touches, heading] of [
+    ['Safari on a Mac', mac, 0, 'Set up Safari'],
+    ['an iPad, which says it’s a Mac', mac, 5, 'You’re on the call'],
+    ['an iPhone', safari('iPhone; CPU iPhone OS 18_0 like Mac OS X', 'Mobile/15E148 '), 5, 'You’re on the call'],
+    ['Chrome on Android', 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36', 5, 'You’re on the call'],
+  ]) {
+    await cdp.send('Emulation.setUserAgentOverride', { userAgent });
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: touches > 0, maxTouchPoints: touches || 1 });
+    await ana.comeIn();
+    await expect(ana.room.locator('#setup h2:visible'), name).toHaveText([heading]);
+  }
+});
+
+test('only the movie tab may speak for the movie', async ({ friend }) => {
+  const ana = await friend('Ana');
+  await ana.comeIn();
+  await ana.put(CLIP);
+  await ana.watch();
+  const other = await ana.context.newPage();
+  await other.goto('https://www.youtube.com/watch?v=bbbbbbbbbbb');
+  const answer = await ana.context.serviceWorkers()[0].evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ url: 'https://www.youtube.com/watch?v=bbbbbbbbbbb' });
+    const [{ result }] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () => new Promise((ok) => {
+        const port = chrome.runtime.connect({ name: 'movie' });
+        port.onDisconnect.addListener(() => ok('turned away'));
+        port.onMessage.addListener((m) => ok(`told ${m.t}`));
+        port.postMessage({ t: 'play' });
+      }),
+    });
+    return result;
+  });
+  expect(answer).toBe('turned away');
+  await ana.room.waitForTimeout(500);
+  await expect(ana.room.getByRole('button', { name: 'Play' })).toBeVisible(); // still paused
 });
 
 // Anything can make the room describe itself again: someone mutes, a clock is
