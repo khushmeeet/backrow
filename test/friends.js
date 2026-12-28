@@ -142,14 +142,23 @@ class Friend {
     return this;
   }
 
+  get link() { return this.room.getByPlaceholder('Netflix or YouTube link').filter({ visible: true }); }
+
   async put(link) {
-    await this.room.getByLabel('Put something on').fill(link);
+    await this.link.fill(link);
     await this.room.getByRole('button', { name: 'Put it on' }).click();
   }
 
-  // Presses I'm in and waits until this player has landed.
+  // Someone in the room, as this friend sees them.
+  person(name) { return this.room.locator('.person', { hasText: name }); }
+
+  // Opens the movie by hand. It opens by itself the first time.
+  async go() {
+    await this.room.getByRole('button', { name: 'Go to the movie' }).click();
+  }
+
+  // Waits until the movie is open and this player has landed.
   async watch() {
-    await this.room.getByRole('button', { name: 'I’m in' }).click();
     await expect.poll(() => this.movie?.locator('backrow-overlay').count()).toBe(1);
     await expect.poll(() => this.player().then((p) => p.ready)).toBeGreaterThan(2);
     return this;

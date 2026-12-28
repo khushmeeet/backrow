@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
 )
@@ -104,7 +105,7 @@ func TestSixPeopleAtMost(t *testing.T) {
 	if _, err := c.enter("x", "x", "Seventh"); err != errFull {
 		t.Fatalf("err = %v, want full", err)
 	}
-	if !c.view(c.now).Full {
+	if c.view(c.now).Space != 0 {
 		t.Fatal("the room doesn't say it's full")
 	}
 }
@@ -280,7 +281,7 @@ func TestChoosingAnotherTitleInThePlayerPlaysIt(t *testing.T) {
 
 func TestLateNewsAboutTheLastTitleChangesNothing(t *testing.T) {
 	c := newClock(t)
-	if c.setTitle(film.ID, "Too early") {
+	if c.describe(film.ID, About{Title: "Too early"}) {
 		t.Fatal("named a title with nothing on")
 	}
 	c.put(clip, c.now)
@@ -293,12 +294,44 @@ func TestLateNewsAboutTheLastTitleChangesNothing(t *testing.T) {
 	}
 	c.isRunning(true)
 
-	if !c.setTitle(clip.ID, "A clip") {
+	if !c.describe(clip.ID, About{Title: "A clip"}) {
 		t.Fatal("wasn't named")
 	}
 	for _, late := range []struct{ id, title string }{{film.ID, "A film"}, {clip.ID, ""}, {clip.ID, "A clip"}} {
-		if c.setTitle(late.id, late.title) || c.media.Title != "A clip" {
+		if c.describe(late.id, About{Title: late.title}) || c.media.Title != "A clip" {
 			t.Fatalf("after %+v it's called %q", late, c.media.Title)
+		}
+	}
+}
+
+func TestWhoDidItIsForgottenOnceItWasNobody(t *testing.T) {
+	for what, happens := range map[string]func(*clock, *Member){
+		"the last watcher left": func(c *clock, m *Member) { c.watch(m, false, c.now) },
+		"another title came on": func(c *clock, _ *Member) { c.put(clip, c.now) },
+		"it ran out":            func(c *clock, _ *Member) { c.ended(film.ID, c.now) },
+	} {
+		c := newClock(t)
+		c.put(film, c.now)
+		ana := c.watcher("Ana")
+		c.play(c.now)
+		c.last = &Act{Name: "Ana", What: "play"}
+		happens(c, ana)
+		if v := c.view(c.now); v.Last != nil || v.Playing {
+			t.Errorf("after %s: playing %v, last %+v", what, v.Playing, v.Last)
+		}
+	}
+}
+
+func TestTheRoomsName(t *testing.T) {
+	c := newClock(t)
+	for in, want := range map[string]string{
+		"  Movie   crew ":       "Movie crew",
+		"":                      "",
+		strings.Repeat("é", 60): strings.Repeat("é", longestRoomName),
+	} {
+		c.rename(in)
+		if got := c.view(c.now).Name; got != want {
+			t.Errorf("%q became %q, want %q", in, got, want)
 		}
 	}
 }
@@ -306,13 +339,17 @@ func TestLateNewsAboutTheLastTitleChangesNothing(t *testing.T) {
 func TestNetflixSwappingAShowForAnEpisodeDoesNotPressPlay(t *testing.T) {
 	c := newClock(t)
 	show := film
-	show.Title = "A Show"
+	show.Title, show.Picture = "A Show", "https://1.nflxso.net/a.jpg"
 	c.put(show, c.now)
+	c.last = &Act{Name: "Sam", What: "put"}
 	ana := c.watcher("Ana")
 	c.moved(ana, film.ID, film2, true, c.now)
 	c.isRunning(false)
-	if c.media.ID != film2.ID || c.media.Title != "A Show" {
+	if c.media.ID != film2.ID || c.media.Title != "A Show" || c.media.Picture != show.Picture {
 		t.Fatalf("media = %+v", c.media)
+	}
+	if c.last == nil || c.last.Name != "Sam" {
+		t.Fatalf("Sam put it on, and the room says %+v", c.last)
 	}
 }
 

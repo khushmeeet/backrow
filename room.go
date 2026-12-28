@@ -16,6 +16,9 @@ const (
 	// atEnd is how close to the end of a title counts as having finished it.
 	atEnd     = 5.0
 	maxPlaces = 500
+
+	longestName     = 24 // a person's
+	longestRoomName = 40
 )
 
 var (
@@ -53,6 +56,7 @@ func (m *Member) holds() bool {
 // Room holds the rules of the room. It does no I/O and no locking: Hub calls
 // it with its mutex held and passes in the time.
 type Room struct {
+	name    string // empty until someone gives it one
 	members []*Member
 	media   *Media
 	places  map[string]Place
@@ -62,6 +66,15 @@ type Room struct {
 	pos     float64 // seconds into the title at the moment `at`
 	at      time.Time
 	over    bool // the title ran out here, so Play starts it again
+	last    *Act // why the movie is as it is; nil if that was nobody's doing
+}
+
+// Act is something a person did to the movie.
+type Act struct {
+	By   string  `json:"by"`
+	Name string  `json:"name"`
+	What string  `json:"what"`
+	At   float64 `json:"at"`
 }
 
 // Place is where the group stopped in a title.
@@ -148,16 +161,19 @@ func (r *Room) keepPlace(now time.Time) {
 	}
 }
 
-func cleanName(s string) string {
+func cleanName(s string, longest int) string {
 	s = strings.Join(strings.Fields(s), " ")
-	if r := []rune(s); len(r) > 24 {
-		s = strings.TrimSpace(string(r[:24]))
+	if r := []rune(s); len(r) > longest {
+		s = strings.TrimSpace(string(r[:longest]))
 	}
 	return s
 }
 
+// rename gives the room a name, or takes it away.
+func (r *Room) rename(name string) { r.name = cleanName(name, longestRoomName) }
+
 func (r *Room) enter(id, token, name string) (*Member, error) {
-	if name = cleanName(name); name == "" {
+	if name = cleanName(name, longestName); name == "" {
 		return nil, errors.New("a name is needed")
 	}
 	if len(r.members) >= maxPeople {
@@ -202,8 +218,8 @@ func (r *Room) watch(m *Member, on bool, now time.Time) {
 	m.block, m.ignored = blockNone, false
 	m.late = on && r.playing
 	m.Watching = on
-	if !on && r.watchers() == 0 {
-		r.playing = false
+	if !on && r.watchers() == 0 && r.playing {
+		r.playing, r.last = false, nil
 	}
 	r.update(now)
 }
@@ -237,7 +253,7 @@ func (r *Room) status(m *Member, id, block string, landed bool, duration float64
 // their own player has it.
 func (r *Room) change(to Media, by *Member, playing bool, now time.Time) {
 	r.keepPlace(now)
-	r.playing, r.running = false, false
+	r.playing, r.running, r.last = false, false, nil
 	place := r.places[to.key()]
 	if to.Title == "" {
 		to.Title = place.Title
@@ -272,10 +288,17 @@ func (r *Room) moved(m *Member, from string, to Media, resolved bool, now time.T
 	if r.media == nil || r.media.ID != from || r.media.same(to) || !m.Watching {
 		return false
 	}
-	if resolved && to.Title == "" {
-		to.Title = r.media.Title
+	last := r.last
+	if resolved {
+		to.Picture = r.media.Picture
+		if to.Title == "" {
+			to.Title = r.media.Title
+		}
 	}
 	r.change(to, m, r.playing || !resolved, now)
+	if resolved {
+		r.last = last // whoever put the show on still did
+	}
 	return true
 }
 
@@ -318,7 +341,7 @@ func (r *Room) ended(id string, now time.Time) bool {
 		return false
 	}
 	r.pause(now)
-	r.over = true
+	r.over, r.last = true, nil
 	return true
 }
 
@@ -333,12 +356,19 @@ func (r *Room) keepPlaying(now time.Time) bool {
 	return any
 }
 
-func (r *Room) setTitle(id, title string) bool {
-	if r.media == nil || r.media.ID != id || title == "" || r.media.Title == title {
+// describe fills in what's known about the title that's on.
+func (r *Room) describe(id string, about About) bool {
+	if r.media == nil || r.media.ID != id {
 		return false
 	}
-	r.media.Title = title
-	return true
+	was := *r.media
+	if about.Title != "" {
+		r.media.Title = about.Title
+	}
+	if about.Picture != "" {
+		r.media.Picture = about.Picture
+	}
+	return *r.media != was
 }
 
 // ---- What everyone is told ----
@@ -360,6 +390,7 @@ type holdView struct {
 
 type stateView struct {
 	T        string       `json:"t"`
+	Name     string       `json:"name"`
 	Media    *Media       `json:"media"`
 	Playing  bool         `json:"playing"`
 	Running  bool         `json:"running"`
@@ -368,14 +399,15 @@ type stateView struct {
 	Now      int64        `json:"now"` // server clock, ms: when this was sent
 	Holds    []holdView   `json:"holds"`
 	Members  []memberView `json:"members"`
-	Full     bool         `json:"full"`
+	Space    int          `json:"space"` // how many more can come in
+	Last     *Act         `json:"last"`
 }
 
 func (r *Room) view(now time.Time) stateView {
 	v := stateView{
-		T: "state", Playing: r.playing, Running: r.running, Position: r.pos,
+		T: "state", Name: r.name, Playing: r.playing, Running: r.running, Position: r.pos,
 		At: r.at.UnixMilli(), Now: now.UnixMilli(),
-		Holds: []holdView{}, Members: []memberView{}, Full: len(r.members) >= maxPeople,
+		Holds: []holdView{}, Members: []memberView{}, Space: maxPeople - len(r.members), Last: r.last,
 	}
 	if r.media != nil {
 		m := *r.media

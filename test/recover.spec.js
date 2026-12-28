@@ -52,11 +52,13 @@ test('an ad’s own length never moves the room', async ({ friend }) => {
   for (let i = 0; i < 3; i++) {
     await sam.movie.waitForTimeout(700);
     await sam.standin('adBreak', true, 100 + i * 50); // the page says so a little late
-    await expect(ana.room.locator('#on-status')).toContainText(/Holding at 5:/);
+    await expect(ana.room.locator('#hold')).toContainText('Waiting for Sam');
+    await expect(ana.room.locator('#time-now')).toHaveText(/^5:/);
     await ana.room.waitForTimeout(700);
     await expect(ana.room.locator('#time-end')).toHaveText('10:00');
     await sam.standin('adBreak', false);
-    await expect(ana.room.locator('#on-status')).toContainText(/Playing · 5:/);
+    await expect(ana.room.locator('#hold')).toBeHidden();
+    await expect(ana.room.locator('#time-now')).toHaveText(/^5:/);
   }
   await inStep(ana, sam);
 });
@@ -68,7 +70,7 @@ test('an ad that never started asks for a click', async ({ friend }) => {
   await sam.paused(false); // asked to start, and it does
   // This browser won't start it without a click.
   await sam.movie.evaluate(() => { const v = document.querySelector('video'); v.play = () => Promise.reject(new Error('NotAllowedError')); v.pause(); });
-  await expect(sam.overlay('.action').getByText('Start watching')).toBeVisible();
+  await expect(sam.overlay('button').getByText('Start watching')).toBeVisible();
 });
 
 test('putting the previous episode back on works', async ({ friend }) => {
@@ -141,7 +143,8 @@ test('the server crashing during a movie costs seconds, not the evening', async 
   await ana.room.waitForTimeout(6000); // nobody touches anything, so only the clock writes the place down
   const { at } = await ana.player();
   expect(await server.crash()).toBe(server.room); // the link stays the same
-  await expect(ana.room.locator('#on-status')).toContainText('Paused at 5:0');
+  await expect(ana.room.locator('#status')).toHaveText('Paused.');
+  await expect(ana.room.locator('#time-now')).toHaveText(/^5:0/);
   await Promise.all([ana.paused(true), sam.paused(true)]);
   await expect.poll(async () => Math.abs((await sam.player()).at - at)).toBeLessThan(3.5); // saved every two seconds
   for (const f of [ana, sam]) {
@@ -203,7 +206,7 @@ test('a room that filled up meanwhile says so, and lets you try again', async ({
   });
   await Promise.all([ana.comeIn(), sam.comeIn()]);
   sam.reply({ t: 'error', code: 'full' }); // what the server answers someone who lost their seat
-  await expect(sam.room.locator('#lobby-error')).toContainText('The room is full');
+  await expect(sam.room.locator('#door-problem')).toContainText('The room is full');
   await expect(sam.room.locator('#room')).toBeHidden();
   await expect(button(sam, 'Come in')).toBeEnabled();
 });
@@ -215,7 +218,6 @@ test('closing the room tab lets go of the movie, and coming back picks it up', a
   await expect(sam.movie.locator('backrow-overlay')).toHaveCount(0);
   sam.room = await sam.context.newPage();
   await sam.comeIn();
-  await expect(button(sam, 'I’m in')).toBeVisible();
   await sam.watch();
   expect(sam.context.pages().length).toBe(before); // the same tab
   await button(ana, 'Play').click();
@@ -237,17 +239,17 @@ test('a second room tab doesn’t take the movie until you come in from it', asy
   // Coming in from it moves the movie there, and closing it moves it back.
   sam.room = await sam.context.newPage();
   await sam.comeIn();
-  await expect(button(sam, 'Leave the movie')).toBeVisible();
-  await expect(first.getByRole('button', { name: 'I’m in' })).toBeVisible();
+  await expect(sam.room.locator('.person.me')).not.toContainText('Not watching');
+  await expect(first.locator('.person.me')).toContainText('Not watching');
   await sam.room.close();
   sam.room = first;
-  await expect(button(sam, 'Leave the movie')).toBeVisible();
+  await expect(sam.room.locator('.person.me')).not.toContainText('Not watching');
   await ana.room.waitForTimeout(3500);
   await button(ana, 'Pause').click();
   await sam.paused(true);
 });
 
-test('the extension reloading during a movie is noticed, and I’m in works again', async ({ friend }) => {
+test('the extension reloading during a movie is noticed, and the movie can be opened again', async ({ friend }) => {
   const [ana, sam] = await watching(friend);
   // Chrome turns an unpacked extension off on reload unless this is on, as it is
   // for anyone who loaded one.
@@ -256,10 +258,9 @@ test('the extension reloading during a movie is noticed, and I’m in works agai
   await settings.evaluate(() => chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true }));
   await settings.close();
   await sam.context.serviceWorkers()[0].evaluate(() => chrome.runtime.reload()).catch(() => {});
-  await expect(button(sam, 'I’m in')).toBeVisible();
-  await expect(ana.room.locator('.person', { hasText: 'Sam' })).not.toContainText('Watching');
-  await expect(button(sam, 'I’m in')).toBeEnabled();
-  await button(sam, 'I’m in').click();
+  await expect(ana.person('Sam')).toContainText('Not watching');
+  await expect(button(sam, 'Go to the movie')).toBeEnabled();
+  await sam.go();
   await button(ana, 'Play').click();
   await expect.poll(() => Promise.all(sam.context.pages().filter((p) => /youtube/.test(p.url()))
     .map((p) => p.evaluate(() => !!document.querySelector('backrow-overlay') && !document.querySelector('video').paused)))).toContain(true);
@@ -280,12 +281,12 @@ test('unplugged devices are noticed by everyone', async ({ friend }) => {
   await expect(ana.room.locator('.person.speaking', { hasText: 'Sam' })).toBeVisible();
   await sam.room.evaluate(() => { window.noDevices = true; window.unplug('audio'); });
   await expect(sam.room.locator('#no-mic')).toContainText('Your microphone was disconnected');
-  await expect(seen).toContainText('Muted');
+  await expect(seen.getByLabel('muted')).toBeVisible();
   await expect(ana.room.locator('.person.speaking', { hasText: 'Sam' })).toHaveCount(0);
 
   await sam.room.evaluate(() => { window.noDevices = false; navigator.mediaDevices.dispatchEvent(new Event('devicechange')); });
   await expect(sam.room.locator('#no-mic')).toBeHidden();
-  await expect(seen).not.toContainText('Muted');
+  await expect(seen.getByLabel('muted')).toBeHidden();
   await expect(ana.room.locator('.person.speaking', { hasText: 'Sam' })).toBeVisible();
 });
 
@@ -302,7 +303,7 @@ test('with no microphone at the door you still hear friends', async ({ friend })
     await expect(f.room.locator('#people')).not.toContainText('Connecting'); // to each other as well
     await expect(f.room.locator('.person.speaking', { hasText: 'Sam' })).toBeVisible();
   }
-  await expect(sam.room.locator('.person', { hasText: 'Muted' })).toHaveCount(2);
+  await expect(sam.room.locator('.person').getByLabel('muted').filter({ visible: true })).toHaveCount(2);
 });
 
 test('someone who comes in while a microphone is unplugged hears it once it’s back', async ({ friend }) => {
@@ -374,5 +375,5 @@ test('after a volume slider, the keyboard goes back to the player', async ({ fri
   await expect(ana.overlay('input').nth(1)).not.toBeFocused();
   await ana.movie.keyboard.press('Space');
   expect(await ana.movie.evaluate(() => window.keys)).toEqual(['Space']);
-  await expect.poll(() => ana.overlay('.dock').evaluate((d) => getComputedStyle(d).opacity)).toBe('0');
+  await expect.poll(() => ana.overlay('.panel').evaluate((d) => getComputedStyle(d).opacity)).toBe('0');
 });

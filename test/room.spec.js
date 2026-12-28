@@ -21,10 +21,10 @@ test('friends come in, hear and see each other, without the extension', async ({
   await expect(picture).toBeHidden();
 
   await sam.room.getByRole('button', { name: 'Mute' }).click();
-  await expect(ana.room.locator('.person', { hasText: 'Sam' })).toContainText('Muted');
+  await expect(ana.person('Sam').getByLabel('muted')).toBeVisible();
 
   await expect(sam.room.getByRole('heading', { name: 'Set up this browser' })).toBeVisible();
-  await sam.room.getByRole('button', { name: 'Leave the room' }).click();
+  await sam.room.getByRole('button', { name: 'Leave', exact: true }).click();
   await expect(ana.room.locator('.person')).toHaveCount(1);
 });
 
@@ -125,7 +125,7 @@ test('friends whose clocks are wrong still play in step', async ({ friend }) => 
   await sam.standin('seek', 300);
   await expect.poll(async () => Math.abs((await ana.player()).at - 300)).toBeLessThan(2);
   await inStep(ana, sam);
-  await expect(ana.room.locator('#on-status')).toContainText('Playing · 5:');
+  await expect(ana.room.locator('#time-now')).toContainText('5:');
 });
 
 // Chrome doesn't announce a friend's picture if our own camera is added while
@@ -242,19 +242,21 @@ for (const [site, link] of [['YouTube', CLIP], ['Netflix', FILM]]) {
     const [ana, sam] = await Promise.all([friend('Ana'), friend('Sam')]);
     await Promise.all([ana.comeIn(), sam.comeIn()]);
     await ana.put('not a link');
-    await expect(ana.room.getByText('That isn’t a Netflix or YouTube')).toBeVisible();
+    await expect(ana.room.locator('.link-error:visible')).toContainText('That isn’t a Netflix or YouTube');
     await ana.put(link);
-    await expect(ana.room.getByLabel('Put something on')).toHaveValue('');
+    await expect(ana.link).toHaveValue('');
+    await expect(ana.room.locator('.link-error:visible')).toHaveCount(0);
+    await Promise.all([ana.watch(), sam.watch()]); // it opens for everyone
     await sam.put(link);
-    await expect(sam.room.getByText('That’s already on. Press I’m in to watch it.')).toBeVisible();
-    await Promise.all([ana.watch(), sam.watch()]);
-    await expect(sam.room.locator('#link-error')).toBeHidden();
+    await expect(sam.room.locator('.link-error:visible')).toContainText('That’s already on.');
     await Promise.all([ana.paused(true), sam.paused(true)]);
 
     await sam.room.getByRole('button', { name: 'Play' }).click();
     await Promise.all([ana.paused(false), sam.paused(false)]);
     await inStep(ana, sam);
     await expect(ana.overlay('.toast')).toContainText('Sam pressed play');
+    await expect(ana.room.locator('#status')).toHaveText('Sam pressed play.');
+    await expect(sam.room.locator('#status')).toHaveText('You pressed play.');
 
     await ana.movie.waitForTimeout(1500);
     await ana.movie.evaluate(() => document.querySelector('video').pause()); // in the player itself
@@ -288,11 +290,12 @@ test('someone late lands at the current moment; leaving keeps the place', async 
   await ana.paused(false);
 
   await sam.movie.close();
-  await expect(sam.room.getByRole('button', { name: 'I’m in' })).toBeVisible();
+  await expect(sam.person('Sam')).toContainText('Not watching');
+  await expect(sam.room.locator('#status')).toContainText('Ana is watching.');
   await ana.paused(false);
-  await ana.reach(); // the controls fade until the mouse moves
-  await ana.overlay('[aria-label="Leave the movie"]').click();
-  await expect(sam.room.locator('#on-status')).toContainText(/Paused at 3:2|Paused at 3:3|Paused at 3:4/);
+  await ana.movie.close();
+  await expect(sam.room.locator('#status')).toHaveText('Paused.'); // nobody pressed anything
+  await expect(sam.room.locator('#time-now')).toHaveText(/3:[234]./);
 });
 
 test('a stall or an ad holds the movie, and Keep playing lets it go', async ({ friend }) => {
@@ -326,7 +329,7 @@ test('Netflix: a show opens the same episode for everyone, and the next one move
   await ana.put('https://www.netflix.com/title/81000000');
   await Promise.all([ana.watch(), sam.watch()]);
   await expect.poll(() => sam.movie.url()).toContain('/watch/81000001');
-  await expect(ana.room.locator('#on-status')).toContainText('Ready to start');
+  await expect(ana.room.locator('#status')).toHaveText('You put this on.');
   await ana.room.getByRole('button', { name: 'Play' }).click();
   await inStep(ana, sam);
   await ana.movie.waitForTimeout(1000);
@@ -427,7 +430,7 @@ test('over the movie: the dip, keys, faces and full screen', async ({ friend }) 
   const face = sam.overlay('.face');
   await expect.poll(() => face.locator('video').evaluate((v) => v.videoWidth)).toBeGreaterThan(0);
   await expect(face.locator('video')).toHaveClass('live');
-  expect((await face.boundingBox()).width).toBe(72);
+  expect((await face.boundingBox()).width).toBe(108);
   await sam.movie.waitForTimeout(1000);
   await sam.movie.evaluate(() => document.querySelector('video').pause());
   await expect.poll(async () => (await face.boundingBox()).width).toBe(148);
@@ -437,12 +440,12 @@ test('over the movie: the dip, keys, faces and full screen', async ({ friend }) 
   await sam.reach();
   await expect.poll(() => sam.movie.evaluate(() => {
     const host = document.querySelector('backrow-overlay');
-    const box = host.shadowRoot.querySelector('.dock').getBoundingClientRect();
+    const box = host.shadowRoot.querySelector('.panel').getBoundingClientRect();
     return !!document.fullscreenElement && document.elementFromPoint(box.x + 20, box.y + 20) === host;
   })).toBe(true);
-  await sam.overlay('[aria-label="Hide faces"]').click();
+  await sam.overlay('button').getByText('Hide faces').click();
   await expect(face).toHaveCount(0);
-  await sam.overlay('[aria-label="Show faces"]').click();
+  await sam.overlay('button').getByText('Show faces').click();
   await expect(face.locator('video')).toHaveClass('live');
   await sam.movie.evaluate(() => document.exitFullscreen());
 
@@ -453,13 +456,13 @@ test('over the movie: the dip, keys, faces and full screen', async ({ friend }) 
   await sam.movie.locator('#search').blur();
   await sam.movie.keyboard.press('v');
   await expect(sam.overlay('.muted')).toContainText('You’re muted');
-  await expect(ana.room.locator('.person', { hasText: 'Sam' })).toContainText('Muted');
+  await expect(ana.person('Sam').getByLabel('muted')).toBeVisible();
   await sam.movie.keyboard.press('Shift+V');
   await expect(sam.overlay('.face')).toHaveCount(2);
   await ana.room.getByRole('button', { name: 'Turn camera off' }).click();
   await expect(sam.overlay('.face')).toHaveCount(1);
   await sam.reach();
-  await sam.overlay('[aria-label="Hide faces"]').click();
+  await sam.overlay('button').getByText('Hide faces').click();
   await expect(sam.overlay('.face')).toHaveCount(0);
 });
 
@@ -492,19 +495,18 @@ test('a video that won’t start without a click asks for one, and catches up', 
   const [ana, sam] = await Promise.all([friend('Ana'), friend('Sam')]);
   await Promise.all([ana.comeIn(), sam.comeIn()]);
   await ana.put('https://www.youtube.com/watch?v=needsaclick');
-  for (const f of [ana, sam]) await f.room.getByRole('button', { name: 'I’m in' }).click();
-  await expect(sam.room.locator('.person', { hasText: 'Ana' })).toContainText('Watching');
+  for (const name of ['Ana', 'Sam']) await expect(sam.person(name)).not.toContainText('Not watching');
   await ana.room.getByRole('button', { name: 'Play' }).click();
   await expect.poll(() => !!ana.movie && !!sam.movie).toBe(true); // both tabs are open
-  await ana.overlay('.action').getByText('Start watching').click();
+  await ana.overlay('button').getByText('Start watching').click();
   await ana.paused(false);
-  await sam.overlay('.action').getByText('Start watching').click();
+  await sam.overlay('button').getByText('Start watching').click();
   await sam.paused(false);
   await inStep(ana, sam);
-  await expect(sam.overlay('.action').getByText('Start watching')).toBeHidden();
+  await expect(sam.overlay('button').getByText('Start watching')).toBeHidden();
 });
 
-test('the toolbar button puts a video on and I’m in uses that tab', async ({ friend }) => {
+test('the toolbar button puts a video on, in that tab', async ({ friend }) => {
   const [ana, sam] = await Promise.all([friend('Ana'), friend('Sam')]);
   await Promise.all([ana.comeIn(), sam.comeIn()]);
   const tab = await ana.context.newPage();
@@ -516,9 +518,9 @@ test('the toolbar button puts a video on and I’m in uses that tab', async ({ f
     chrome.action.onClicked.dispatch(t);
   });
   await expect(sam.room.getByRole('heading', { name: 'A clip' })).toBeVisible();
-  const before = ana.context.pages().length;
-  await ana.watch();
-  expect(ana.context.pages().length).toBe(before);
+  await Promise.all([ana.watch(), sam.watch()]);
+  expect(ana.movie).toBe(tab);
+  expect(ana.context.pages().filter((p) => /youtube/.test(p.url()))).toHaveLength(1);
   await ana.paused(true);
 });
 
@@ -538,6 +540,9 @@ test('the toolbar button opens the room if it isn’t open, and puts the video o
   ana.room = opened();
   await ana.room.getByRole('button', { name: 'Come in' }).click();
   await expect(ana.room.getByRole('heading', { name: 'A short one', exact: true })).toBeVisible();
+  // A short's page isn't a player Backrow can use, so it opens in one that is.
+  const player = () => ana.context.pages().find((p) => p.url().includes('/watch?v=aaaaaaaaaaa'));
+  await expect.poll(() => player()?.locator('backrow-overlay').count()).toBe(1);
 });
 
 test('the room’s own keys and buttons work, and a refused camera says so', async ({ friend }) => {
@@ -556,16 +561,16 @@ test('the room’s own keys and buttons work, and a refused camera says so', asy
   await ana.room.bringToFront();
 
   // V, but not while typing.
-  const link = ana.room.getByLabel('Put something on');
+  const { link } = ana;
   await link.press('v');
   await expect(link).toHaveValue('v');
   await link.fill('');
   await link.blur();
   await expect(ana.room.locator('#mic')).toHaveText('Mute');
   await ana.room.keyboard.press('v');
-  await expect(seen).toContainText('Muted');
+  await expect(seen.getByLabel('muted')).toBeVisible();
   await ana.room.keyboard.press('v');
-  await expect(seen).not.toContainText('Muted');
+  await expect(seen.getByLabel('muted')).toBeHidden();
 
   await ana.room.keyboard.press('Shift+V');
   await expect(ana.room.locator('#problem')).toContainText('didn’t allow the camera');
@@ -584,10 +589,15 @@ test('the room’s own keys and buttons work, and a refused camera says so', asy
   await expect(ana.room.locator('#hold')).toBeHidden();
   await ana.paused(false);
 
-  await ana.room.getByRole('button', { name: 'Leave the movie' }).click();
-  await expect(ana.movie.locator('backrow-overlay')).toHaveCount(0);
-  await expect(ana.room.getByRole('button', { name: 'I’m in' })).toBeVisible();
-  await expect(seen).not.toContainText('Watching');
+  await ana.movie.close();
+  await expect(seen).toContainText('Not watching');
+  await ana.go();
+  await ana.watch();
+  await expect(seen).not.toContainText('Not watching');
+  const other = await ana.context.newPage(); // in front of the movie
+  await ana.go();
+  await expect.poll(() => ana.movie.evaluate(() => document.visibilityState)).toBe('visible');
+  await other.close();
 });
 
 test('a name and the volumes are remembered', async ({ friend }) => {
@@ -693,8 +703,81 @@ test('survives the browser stopping the extension, and the room reloading', asyn
 
   await sam.room.reload();
   await sam.comeIn();
-  await expect(sam.room.getByRole('button', { name: 'Leave the movie' })).toBeVisible();
+  await expect(sam.person('Sam')).not.toContainText('Not watching');
   await inStep(ana, sam);
   await ana.room.getByRole('button', { name: 'Pause' }).click();
   await sam.paused(true);
+});
+
+test('the movie opens for everyone, but nobody who closed it is dragged back by the next episode', async ({ friend }) => {
+  const [ana, sam] = await Promise.all([friend('Ana'), friend('Sam')]);
+  await ana.comeIn();
+  await ana.put(FILM);
+  await sam.comeIn(); // to a room with something on
+  await Promise.all([ana.watch(), sam.watch()]);
+  await sam.movie.close();
+  await expect(ana.person('Sam')).toContainText('Not watching');
+  await ana.standin('go', '80000002'); // so soon, it's Netflix finding the episode
+  await sam.room.waitForTimeout(1500);
+  expect(sam.movie).toBeUndefined();
+  await ana.watch();
+  await ana.movie.evaluate(() => document.querySelector('video').play());
+  await ana.paused(false);
+  await ana.movie.waitForTimeout(1500);
+  await ana.standin('go', '80000003');
+  await expect(sam.room.locator('#status')).toContainText('The next episode is on.');
+  await sam.room.waitForTimeout(1500);
+  expect(sam.movie).toBeUndefined();
+  await ana.put(CLIP); // someone's own choice is another matter
+  await sam.watch();
+  await expect(ana.person('Sam')).not.toContainText('Not watching');
+});
+
+test('the door says what’s on, and the camera can come on with you', async ({ friend }) => {
+  const [ana, sam] = await Promise.all([friend('Ana', { extension: false }), friend('Sam', { extension: false })]);
+  await sam.room.goto(sam.server.room);
+  await expect(sam.room.locator('#door-people')).toHaveText('0 here, space for 6 more');
+  await expect(sam.room.locator('#door-movie')).toBeHidden();
+  await expect(sam.room.locator('#door-name')).toBeHidden();
+
+  await ana.comeIn();
+  await expect(ana.room.getByRole('heading', { name: 'What are we watching?' })).toBeVisible();
+  await expect(ana.room.getByRole('button', { name: 'Send the link' })).toBeVisible();
+  await ana.put(FILM);
+  await ana.room.getByRole('button', { name: 'Name this room' }).click();
+  await ana.room.getByLabel('The room’s name').fill('Movie crew');
+  await ana.room.getByRole('button', { name: 'Save' }).click();
+  await expect(ana.room.locator('#room-name')).toHaveText('Movie crew');
+
+  await expect(sam.room.locator('#door-name')).toHaveText('Movie crew');
+  await expect(sam.room.locator('#door-title')).toHaveText('A Netflix title');
+  await expect(sam.room.locator('#door-status')).toHaveText('Ready to start');
+  await expect(sam.room.locator('#door-people')).toHaveText('1 here, space for 5 more');
+  await sam.room.getByLabel('Your name').fill('Sam');
+  await sam.room.getByLabel('Turn my camera on too').check();
+  await sam.room.getByRole('button', { name: 'Come in' }).click();
+  await expect.poll(() => ana.person('Sam').locator('video').evaluate((v) => v.videoWidth)).toBeGreaterThan(0);
+  await expect(ana.room.getByRole('button', { name: 'Send the link' })).toBeHidden();
+
+  await ana.room.getByRole('button', { name: 'Rename' }).click();
+  await ana.room.getByLabel('The room’s name').fill('Not this');
+  await ana.room.getByLabel('The room’s name').press('Escape');
+  await expect(sam.room.locator('#room-name')).toHaveText('Movie crew');
+});
+
+test('the room’s link is copied, and a link being typed survives a friend’s choice', async ({ friend }) => {
+  const [ana, sam] = await Promise.all([friend('Ana', { extension: false }), friend('Sam', { extension: false })]);
+  await ana.context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await Promise.all([ana.comeIn(), sam.comeIn()]);
+  await ana.room.getByRole('button', { name: 'Copy room link' }).click();
+  await expect(ana.room.getByRole('button', { name: 'Link copied' })).toBeVisible();
+  expect(await ana.room.evaluate(() => navigator.clipboard.readText())).toBe(ana.server.room);
+  await expect(ana.room.getByRole('button', { name: 'Copy room link' })).toBeVisible();
+
+  await ana.put(CLIP);
+  await expect(ana.room.getByRole('heading', { name: 'A YouTube video' })).toBeVisible();
+  await ana.link.fill('https://youtu.be/half');
+  await sam.put(FILM);
+  await expect(ana.room.getByRole('heading', { name: 'A Netflix title' })).toBeVisible();
+  await expect(ana.link).toHaveValue('https://youtu.be/half');
 });

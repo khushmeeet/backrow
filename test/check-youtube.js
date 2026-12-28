@@ -72,16 +72,15 @@ try {
   });
   const ana = await open('Ana', room);
   const sam = await open('Sam', room);
-  await ana.r.getByLabel('Put something on').fill(`https://www.youtube.com/watch?v=${VIDEO}`);
+  await ana.r.getByPlaceholder('Netflix or YouTube link').filter({ visible: true }).fill(`https://www.youtube.com/watch?v=${VIDEO}`);
   await ana.r.getByRole('button', { name: 'Put it on' }).click();
-  for (const f of friends) await f.r.getByRole('button', { name: 'I’m in' }).click();
   await until('the video opens for both, and waits at the start', (...all) => all.every((s) => s.id === VIDEO && s.overlay && s.ready >= 3 && s.paused && !s.ad && s.t < 1), ADS);
 
   await ana.r.getByRole('button', { name: 'Play' }).click();
   await until('Play starts both, in step', (a, b) => inStep(a, b) && a.t > 2, ADS);
   await wait(4000);
   await until('they stay in step', inStep);
-  await ana.r.locator('#on-title', { hasText: 'Big Buck Bunny' }).waitFor({ timeout: 5000 })
+  await ana.r.locator('#title', { hasText: 'Big Buck Bunny' }).waitFor({ timeout: 5000 })
     .catch(() => { throw new Error('the room never learned what the video is called'); });
   console.log('✓ the room knows what it’s called');
 

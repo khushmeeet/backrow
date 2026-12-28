@@ -19,6 +19,7 @@ type Media struct {
 	ID       string  `json:"id"`
 	Title    string  `json:"title"`
 	Duration float64 `json:"duration"`
+	Picture  string  `json:"picture,omitempty"` // see About
 }
 
 func (m Media) key() string       { return m.Service + ":" + m.ID }
@@ -76,39 +77,71 @@ func cleanTitle(s string) string {
 	return s
 }
 
+// About is what a service says about a title. It's a nicety: either part may be
+// empty, and the first person to open the movie can still supply its name.
+type About struct {
+	Title   string
+	Picture string // where the service keeps its artwork
+}
+
 var (
-	nfTitle     = regexp.MustCompile(`<title[^>]*>([^<]*)`)
-	titleClient = &http.Client{Timeout: 8 * time.Second}
+	nfTitle       = regexp.MustCompile(`<title[^>]*>([^<]*)`)
+	nfPicture     = regexp.MustCompile(`<meta[^>]* property="og:image" content="(https://[a-z0-9.-]+\.nflxso\.net/[^"]+)"`)
+	serviceClient = &http.Client{Timeout: 8 * time.Second}
 )
 
-// lookUpTitle asks the service what a title is called. It's a nicety: an empty
-// answer is fine, and the first person to open the movie can still supply it.
-func lookUpTitle(ctx context.Context, m Media) string {
-	target := "https://www.netflix.com/title/" + m.ID
+func lookUp(ctx context.Context, m Media) About {
 	if m.Service == "youtube" {
-		target = "https://www.youtube.com/oembed?format=json&url=" +
-			url.QueryEscape("https://www.youtube.com/watch?v="+m.ID)
+		return lookUpYouTube(ctx, m.ID)
 	}
+	page, _ := ask(ctx, "https://www.netflix.com/title/"+m.ID)
+	about := About{Title: netflixTitle(string(page))}
+	if p := nfPicture.FindSubmatch(page); p != nil && about.Title != "" {
+		about.Picture = html.UnescapeString(string(p[1]))
+	}
+	return about
+}
+
+func lookUpYouTube(ctx context.Context, id string) About {
+	body, _ := ask(ctx, "https://www.youtube.com/oembed?format=json&url="+
+		url.QueryEscape("https://www.youtube.com/watch?v="+id))
+	var o struct{ Title string }
+	if json.Unmarshal(body, &o) != nil {
+		return About{}
+	}
+	about := About{Title: cleanTitle(o.Title)}
+	// The large one is only there for videos uploaded in HD.
+	for _, size := range []string{"maxresdefault", "hqdefault"} {
+		p := "https://i.ytimg.com/vi/" + id + "/" + size + ".jpg"
+		if _, kind := ask(ctx, p); kind != "" {
+			about.Picture = p
+			break
+		}
+	}
+	return about
+}
+
+// ask fetches something from a service. With no good answer, both are empty.
+func ask(ctx context.Context, target string) (body []byte, kind string) {
 	req, err := http.NewRequestWithContext(ctx, "GET", target, nil)
 	if err != nil {
-		return ""
+		return nil, ""
 	}
 	req.Header.Set("Accept-Language", "en")
-	res, err := titleClient.Do(req)
+	// Netflix leaves Go's own name for itself waiting for an answer.
+	req.Header.Set("User-Agent", "link-preview/1.0")
+	res, err := serviceClient.Do(req)
 	if err != nil {
-		return ""
+		return nil, ""
 	}
 	defer res.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if res.StatusCode != http.StatusOK {
-		return ""
+		return nil, ""
 	}
-	if m.Service == "youtube" {
-		var o struct{ Title string }
-		_ = json.Unmarshal(body, &o)
-		return cleanTitle(o.Title)
+	if body, err = io.ReadAll(io.LimitReader(res.Body, 4<<20)); err != nil {
+		return nil, ""
 	}
-	return netflixTitle(string(body))
+	return body, res.Header.Get("Content-Type")
 }
 
 func netflixTitle(page string) string {

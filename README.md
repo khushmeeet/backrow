@@ -25,7 +25,7 @@ Put it behind something that serves HTTPS and passes WebSockets through.
 | --- | --- | --- |
 | `BACKROW_URL` | The address friends open. It's written into the extension, so set it before anyone downloads one | `http://localhost:8080` |
 | `BACKROW_ADDR` | Where the server listens | `localhost:8080` |
-| `BACKROW_DATA` | The file that keeps the room's key, what's on, and the group's places | `backrow.json` |
+| `BACKROW_DATA` | The file that keeps the room's key and name, what's on, and the group's places | `backrow.json` |
 | `TURN_KEY_ID`, `TURN_KEY_API_TOKEN` | A [Cloudflare TURN key](https://developers.cloudflare.com/realtime/turn/generate-credentials/), for friends whose network blocks direct calls | none, calls are direct |
 
 **The link is the key.** Anyone who has it can come in. The server prints it once when it starts and never logs it after that, but a proxy in front may log addresses, so turn that off. To change the link, stop the server, delete the `key` line from the data file, and start it again.
@@ -52,9 +52,9 @@ Everything that depends on how they're built is in [`extension/player.js`](exten
 | --- | --- |
 | `room.go` | The rules: who holds the movie, what happens when someone leaves, moves or arrives late |
 | `hub.go` | Connections, and passing the call's setup notes between friends |
-| `media.go` | Reading links, and looking up what a title is called |
+| `media.go` | Reading links, and looking up a title's name and artwork |
 | `store.go`, `relay.go`, `extension.go`, `main.go` | The file, the optional relay, the packages, the web server |
-| `web/` | The room's page: `call.js` is the call, `voices.js` who's speaking, `faces.js` sends pictures to the movie tab |
+| `web/` | The room's page: `app.js` holds it together, `words.js` is how it puts things, `people.js` the bubbles, `call.js` the call, `voices.js` who's speaking, `faces.js` sends pictures to the movie tab |
 | `extension/` | `background.js` connects the tabs, `movie.js` keeps the player in step, `overlay.js` draws over the movie |
 
 ## Tests

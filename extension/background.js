@@ -14,7 +14,7 @@ let movie = null; // port to the movie tab
 // that lives in session storage:
 //   movieTab  the one tab Backrow acts in
 //   sent      the title that tab was last sent to
-//   candidate a tab where the toolbar button was pressed, reused by "I'm in"
+//   candidate a tab where the toolbar button was pressed, used when the movie opens
 //   pending   a link waiting for the room to open
 const session = {
   get: () => api.storage.session.get(['movieTab', 'sent', 'candidate', 'pending']),
@@ -46,7 +46,7 @@ function roomPort(port) {
       rooms.delete(port);
       rooms.set(port, !!m.in); // the newest goes last
       if (m.in) {
-        if (room && room !== port) post(room, { t: 'left' });
+        if (room && room !== port) post(room, { t: 'elsewhere' });
         room = port;
       } else if (room === port) {
         room = null;
@@ -84,7 +84,7 @@ function roomPort(port) {
   });
 }
 
-// Stops leading the movie tab, but remembers it for the next "I'm in".
+// Stops leading the movie tab, but remembers it for the next time.
 async function letGo() {
   const { movieTab } = await session.get();
   if (!movieTab) return;
@@ -107,9 +107,6 @@ function moviePort(port) {
     if (m.t === 'ping' || !(await allowed)) return;
     if (m.t === 'go') {
       go(m);
-    } else if (m.t === 'show-room') {
-      const tab = await getTab(room?.sender.tab.id);
-      if (tab) show(tab);
     } else {
       post(room, m);
       if (m.t === 'left') release();
@@ -118,7 +115,7 @@ function moviePort(port) {
   port.onDisconnect.addListener(() => { if (movie === port) movie = null; });
 }
 
-// "I'm in": use the tab that already has the title, or the movie tab, or a new one.
+// Opens the movie: in the tab that already has the title, or the movie tab, or a new one.
 async function open(m) {
   if (!Media.valid(m)) return;
   const site = m.service === 'youtube' ? 'https://www.youtube.com/*' : 'https://www.netflix.com/*';
@@ -184,10 +181,11 @@ api.tabs.onRemoved.addListener(async (tabId) => {
   await session.set({ movieTab: null, sent: null });
 });
 
-// The toolbar button: put this page's video on. Anywhere else, go to the room.
+// The toolbar button: put this page's video on, and stay here, where it opens.
+// Anywhere else, the movie's own tab included, go to the room.
 api.action.onClicked.addListener(async (tab) => {
   const { movieTab } = await session.get();
-  const media = Media.parse(tab.url || '');
+  const media = tab.id !== movieTab && Media.parse(tab.url || '');
   if (media) await session.set({ candidate: tab.id });
   const put = media && { link: Media.url(media), title: pageTitle(tab.title) };
 
@@ -195,7 +193,7 @@ api.action.onClicked.addListener(async (tab) => {
   const roomTab = await getTab(port?.sender.tab.id);
   if (roomTab) {
     if (put) post(port, { t: 'put', ...put });
-    if (tab.id !== movieTab) await show(roomTab);
+    if (!put || port !== room) await show(roomTab);
     return;
   }
   if (put) await session.set({ pending: put });
