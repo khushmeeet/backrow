@@ -377,3 +377,19 @@ test('after a volume slider, the keyboard goes back to the player', async ({ fri
   expect(await ana.movie.evaluate(() => window.keys)).toEqual(['Space']);
   await expect.poll(() => ana.overlay('.panel').evaluate((d) => getComputedStyle(d).opacity)).toBe('0');
 });
+
+test('a title put on while someone’s connection was down still opens for them', async ({ friend }) => {
+  const [ana, sam] = await Promise.all([friend('Ana'), friend('Sam')]);
+  const l = await line(sam);
+  await Promise.all([ana.comeIn(), sam.comeIn()]);
+  await ana.put(CLIP);
+  await sam.watch();
+  await sam.movie.close(); // so only something new opens it again
+  await expect(ana.person('Sam')).toContainText('Not watching');
+  await l.cut();
+  await expect(sam.room.locator('#offline')).toBeVisible();
+  await ana.put(FILM);
+  await expect(ana.room.getByRole('heading', { name: 'A Netflix title' })).toBeVisible();
+  l.mend();
+  await sam.watch();
+});

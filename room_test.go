@@ -281,7 +281,7 @@ func TestChoosingAnotherTitleInThePlayerPlaysIt(t *testing.T) {
 
 func TestLateNewsAboutTheLastTitleChangesNothing(t *testing.T) {
 	c := newClock(t)
-	if c.describe(film.ID, About{Title: "Too early"}) {
+	if c.setTitle(film.ID, "Too early") || c.describe(film.ID, About{Title: "Too early"}) {
 		t.Fatal("named a title with nothing on")
 	}
 	c.put(clip, c.now)
@@ -294,11 +294,11 @@ func TestLateNewsAboutTheLastTitleChangesNothing(t *testing.T) {
 	}
 	c.isRunning(true)
 
-	if !c.describe(clip.ID, About{Title: "A clip"}) {
+	if !c.setTitle(clip.ID, "A clip") {
 		t.Fatal("wasn't named")
 	}
 	for _, late := range []struct{ id, title string }{{film.ID, "A film"}, {clip.ID, ""}, {clip.ID, "A clip"}} {
-		if c.describe(late.id, About{Title: late.title}) || c.media.Title != "A clip" {
+		if c.setTitle(late.id, late.title) || c.media.Title != "A clip" {
 			t.Fatalf("after %+v it's called %q", late, c.media.Title)
 		}
 	}
@@ -319,6 +319,40 @@ func TestWhoDidItIsForgottenOnceItWasNobody(t *testing.T) {
 		if v := c.view(c.now); v.Last != nil || v.Playing {
 			t.Errorf("after %s: playing %v, last %+v", what, v.Playing, v.Last)
 		}
+	}
+}
+
+func TestThePlayerKnowsBestWhatATitleIsCalled(t *testing.T) {
+	c := newClock(t)
+	c.put(film, c.now)
+	if !c.describe(film.ID, About{"A Show", "https://1.nflxso.net/a.jpg"}) || c.media.Title != "A Show" {
+		t.Fatalf("looked up, and it's %+v", c.media)
+	}
+	if !c.setTitle(film.ID, "A Show · E3") {
+		t.Fatal("the player couldn't say which episode")
+	}
+	// Netflix answers for an episode with its show.
+	if c.describe(film.ID, About{"A Show", "https://1.nflxso.net/a.jpg"}) || c.media.Title != "A Show · E3" {
+		t.Fatalf("looked up again, and it's called %q", c.media.Title)
+	}
+}
+
+func TestOnlyPuttingATitleOnInvitesPeople(t *testing.T) {
+	c := newClock(t)
+	if v := c.view(c.now); v.PutAt != 0 {
+		t.Fatalf("with nothing on: %d", v.PutAt)
+	}
+	c.put(film, c.now)
+	put := c.view(c.now).PutAt
+	if put != c.now.UnixMilli() {
+		t.Fatalf("put on at %d, want %d", put, c.now.UnixMilli())
+	}
+	ana := c.watcher("Ana")
+	c.wait(5)
+	c.moved(ana, film.ID, film2, true, c.now)  // Netflix finds the episode
+	c.moved(ana, film2.ID, film, false, c.now) // the next one starts
+	if got := c.view(c.now).PutAt; got != put {
+		t.Fatalf("moving on counts as putting it on: %d, want %d", got, put)
 	}
 }
 

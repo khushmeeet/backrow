@@ -260,7 +260,7 @@ func (h *Hub) handle(c *conn, in inbound) {
 			h.lookUp(media)
 		}
 	case "title":
-		r.describe(in.ID, About{Title: cleanTitle(in.Title)})
+		r.setTitle(in.ID, cleanTitle(in.Title))
 	case "watch":
 		r.watch(m, in.On, now)
 	case "status":

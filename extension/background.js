@@ -119,7 +119,8 @@ function moviePort(port) {
 async function open(m) {
   if (!Media.valid(m)) return;
   const site = m.service === 'youtube' ? 'https://www.youtube.com/*' : 'https://www.netflix.com/*';
-  if (!(await api.permissions.contains({ origins: [site] }))) post(room, { t: 'no-access', service: m.service });
+  // Without leave the tab would be no use, and would cover the page that says why.
+  if (!(await api.permissions.contains({ origins: [site] }))) return post(room, { t: 'no-access', service: m.service });
 
   const { movieTab, candidate } = await session.get();
   const fits = (t) => t?.url && Media.same(Media.parse(t.url), m) && Media.isPlayer(t.url);
@@ -181,8 +182,8 @@ api.tabs.onRemoved.addListener(async (tabId) => {
   await session.set({ movieTab: null, sent: null });
 });
 
-// The toolbar button: put this page's video on, and stay here, where it opens.
-// Anywhere else, the movie's own tab included, go to the room.
+// The toolbar button: put this page's video on. It opens right here, or in the
+// movie's tab if there is one. Anywhere else, that tab included, go to the room.
 api.action.onClicked.addListener(async (tab) => {
   const { movieTab } = await session.get();
   const media = tab.id !== movieTab && Media.parse(tab.url || '');
@@ -193,7 +194,9 @@ api.action.onClicked.addListener(async (tab) => {
   const roomTab = await getTab(port?.sender.tab.id);
   if (roomTab) {
     if (put) post(port, { t: 'put', ...put });
+    const movieIn = await getTab(movieTab);
     if (!put || port !== room) await show(roomTab);
+    else if (movieIn) await show(movieIn);
     return;
   }
   if (put) await session.set({ pending: put });

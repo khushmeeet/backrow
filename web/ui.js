@@ -33,8 +33,9 @@ export function flash(el, s) {
 
 // A title's artwork, or its service's icon when there's none to show.
 export function picture(img, src, icon) {
-  if (img.dataset.src === src) return;
-  img.dataset.src = src;
+  const want = src || icon;
+  if (img.dataset.want === want) return;
+  img.dataset.want = want;
   const plain = () => { img.classList.add('plain'); img.onerror = null; img.src = icon; };
   if (!src) return plain();
   img.classList.remove('plain');

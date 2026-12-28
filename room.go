@@ -65,8 +65,9 @@ type Room struct {
 	running bool    // playing, and nobody is holding it
 	pos     float64 // seconds into the title at the moment `at`
 	at      time.Time
-	over    bool // the title ran out here, so Play starts it again
-	last    *Act // why the movie is as it is; nil if that was nobody's doing
+	over    bool  // the title ran out here, so Play starts it again
+	putAt   int64 // server clock, ms: when someone last put a title on; 0 until then
+	last    *Act  // why the movie is as it is; nil if that was nobody's doing
 }
 
 // Act is something a person did to the movie.
@@ -277,6 +278,7 @@ func (r *Room) put(to Media, now time.Time) bool {
 		return false
 	}
 	r.change(to, nil, false, now)
+	r.putAt = now.UnixMilli()
 	return true
 }
 
@@ -356,13 +358,23 @@ func (r *Room) keepPlaying(now time.Time) bool {
 	return any
 }
 
-// describe fills in what's known about the title that's on.
+// setTitle is what the player calls the title that's on. It knows best: it has
+// the episode, where the service may only name the show.
+func (r *Room) setTitle(id, title string) bool {
+	if r.media == nil || r.media.ID != id || title == "" || r.media.Title == title {
+		return false
+	}
+	r.media.Title = title
+	return true
+}
+
+// describe fills in what the service says about the title that's on.
 func (r *Room) describe(id string, about About) bool {
 	if r.media == nil || r.media.ID != id {
 		return false
 	}
 	was := *r.media
-	if about.Title != "" {
+	if r.media.Title == "" {
 		r.media.Title = about.Title
 	}
 	if about.Picture != "" {
@@ -401,13 +413,14 @@ type stateView struct {
 	Members  []memberView `json:"members"`
 	Space    int          `json:"space"` // how many more can come in
 	Last     *Act         `json:"last"`
+	PutAt    int64        `json:"putAt"`
 }
 
 func (r *Room) view(now time.Time) stateView {
 	v := stateView{
 		T: "state", Name: r.name, Playing: r.playing, Running: r.running, Position: r.pos,
 		At: r.at.UnixMilli(), Now: now.UnixMilli(),
-		Holds: []holdView{}, Members: []memberView{}, Space: maxPeople - len(r.members), Last: r.last,
+		Holds: []holdView{}, Members: []memberView{}, Space: maxPeople - len(r.members), Last: r.last, PutAt: r.putAt,
 	}
 	if r.media != nil {
 		m := *r.media

@@ -60,7 +60,7 @@ globalThis.BackrowOverlay ??= (() => {
 
     button {
       all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px;
-      font-weight: 600; white-space: nowrap; cursor: pointer; pointer-events: auto;
+      font-weight: 600; white-space: nowrap; cursor: pointer;
       border: 1px solid #48423A; border-radius: 7px; background: linear-gradient(#36312B, transparent) #2B2723;
       box-shadow: inset 0 1px 0 rgba(255,255,255,.06), 0 1px 1px rgba(0,0,0,.4);
     }
@@ -87,6 +87,7 @@ globalThis.BackrowOverlay ??= (() => {
       display: flex; flex-direction: column; align-items: center; gap: 8px;
     }
     .line { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 14px; font-size: 14px; }
+    .top button { pointer-events: auto; }
     .toast { padding-right: 14px; transition: opacity .25s; }
     .toast.out { opacity: 0; }
 

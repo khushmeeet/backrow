@@ -65,6 +65,7 @@ function fromServer(m) {
   switch (m.t) {
     case 'state': {
       if (m.media?.id !== state?.media?.id) clearLink();
+      if (m.putAt > state?.putAt) invited = true; // even if we were away when it was put on
       state = m;
       openIfInvited();
       // Not from a seat that's gone, as after a restart: a new one is on its way.
@@ -82,7 +83,6 @@ function fromServer(m) {
       call.receive(m.from, m.data);
       break;
     case 'note':
-      if (m.what === 'put') invited = true; // to the title that comes with the next state
       if (m.by !== me) toast(words.whatHappened(m, me));
       break;
     case 'error':
@@ -233,6 +233,7 @@ function fromExtension(m) {
       else waitingPut = { link: m.link, title: m.title };
       break;
     case 'no-access':
+      watch(false);
       problem(`Backrow isn’t allowed on ${words.SERVICES[m.service].name} yet. Open your browser’s extension settings and allow it there.`);
       break;
     case 'movie': // the movie tab is ready to be told what to do
@@ -414,6 +415,7 @@ function linkError(s) {
 function clearLink() {
   linkError('');
   for (const form of linkForms) if (form.elements.link.value.trim() === asked) form.reset();
+  asked = '';
 }
 
 // ---- The room's link and name ----

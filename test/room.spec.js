@@ -781,3 +781,89 @@ test('the room’s link is copied, and a link being typed survives a friend’s 
   await expect(ana.room.getByRole('heading', { name: 'A Netflix title' })).toBeVisible();
   await expect(ana.link).toHaveValue('https://youtu.be/half');
 });
+
+test('while the controls are hidden, the mouse goes to the player', async ({ friend }) => {
+  const ana = await friend('Ana');
+  await ana.comeIn();
+  await ana.put(CLIP);
+  await ana.watch();
+  await ana.reach();
+  const mute = ana.overlay('button').getByText('Mute');
+  const shown = () => ana.overlay('.panel').evaluate((p) => getComputedStyle(p).opacity);
+  await expect.poll(shown).toBe('1');
+  await expect.poll(shown).toBe('0');
+  await ana.movie.waitForTimeout(300); // until it's done moving
+  const { x, y, width, height } = await mute.boundingBox();
+  const under = () => ana.movie.evaluate(([a, b]) => document.elementFromPoint(a, b)?.localName, [x + width / 2, y + height / 2]);
+  expect(await under()).not.toBe('backrow-overlay');
+  await ana.reach();
+  await expect.poll(shown).toBe('1');
+  await mute.click();
+  await expect(ana.person('Ana').getByLabel('muted')).toBeVisible();
+});
+
+test('a title with no artwork shows its own service’s icon', async ({ friend }) => {
+  const [ana, sam] = await Promise.all([friend('Ana', { extension: false }), friend('Sam', { extension: false })]);
+  await ana.comeIn();
+  await ana.put(FILM);
+  await expect(ana.room.locator('#picture')).toHaveAttribute('src', '/static/netflix.svg');
+  await ana.put(CLIP);
+  await expect(ana.room.locator('#picture')).toHaveAttribute('src', '/static/youtube.svg');
+
+  await sam.room.goto(sam.server.room);
+  await expect(sam.room.locator('#door-picture')).toHaveAttribute('src', '/static/youtube.svg');
+  const room = await sam.room.locator('#door-picture').evaluate((img) => {
+    const s = getComputedStyle(img);
+    return [img.offsetWidth, img.clientHeight - parseFloat(s.paddingTop) - parseFloat(s.paddingBottom)];
+  });
+  expect(room[0]).toBe(104);
+  expect(room[1]).toBeGreaterThan(20);
+});
+
+test('a link pasted a second time isn’t cleared by someone else’s choice', async ({ friend }) => {
+  const [ana, sam] = await Promise.all([friend('Ana', { extension: false }), friend('Sam', { extension: false })]);
+  await Promise.all([ana.comeIn(), sam.comeIn()]);
+  await ana.put(CLIP);
+  await expect(ana.room.getByRole('heading', { name: 'A YouTube video' })).toBeVisible();
+  await sam.put(FILM);
+  await expect(ana.room.getByRole('heading', { name: 'A Netflix title' })).toBeVisible();
+  await ana.link.fill(CLIP);
+  await sam.put('https://youtu.be/bbbbbbbbbbb');
+  await expect(ana.room.getByRole('heading', { name: 'A YouTube video' })).toBeVisible();
+  await expect(ana.link).toHaveValue(CLIP);
+});
+
+test('the toolbar button goes to the movie when it’s open in another tab', async ({ friend }) => {
+  const ana = await friend('Ana');
+  await ana.comeIn();
+  await ana.put(CLIP);
+  await ana.watch();
+  const { movie } = ana;
+  const tab = await ana.context.newPage();
+  await tab.goto('https://www.youtube.com/watch?v=bbbbbbbbbbb');
+  await ana.context.serviceWorkers()[0].evaluate(async () => {
+    const [t] = await chrome.tabs.query({ active: true, url: 'https://www.youtube.com/*' });
+    chrome.action.onClicked.dispatch(t);
+  });
+  await expect.poll(() => movie.url()).toContain('bbbbbbbbbbb');
+  const inFront = () => ana.context.serviceWorkers()[0].evaluate(async () => {
+    const { movieTab } = await chrome.storage.session.get('movieTab');
+    return (await chrome.tabs.get(movieTab)).active;
+  });
+  await expect.poll(inFront).toBe(true);
+});
+
+test('without leave to be on the site, nothing opens over the page that says so', async ({ friend }) => {
+  const ana = await friend('Ana');
+  await ana.comeIn();
+  const worker = ana.context.serviceWorkers()[0];
+  await worker.evaluate(() => { chrome.permissions.contains = async () => false; });
+  await ana.put(FILM);
+  await expect(ana.room.locator('#problem')).toContainText('Backrow isn’t allowed on Netflix yet');
+  await expect(ana.person('Ana')).toContainText('Not watching');
+  expect(ana.movie).toBeUndefined();
+  await worker.evaluate(() => { chrome.permissions.contains = async () => true; });
+  await ana.go();
+  await ana.watch();
+  await expect(ana.room.locator('#problem')).toBeHidden();
+});

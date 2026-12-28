@@ -53,6 +53,7 @@
 /* A title's artwork. Without any, the service's icon stands in for it. */
 .still, .on-now img { aspect-ratio: 16 / 9; object-fit: cover; background: var(--bv-color-surface-alt); }
 .plain { object-fit: contain; padding: 18%; }
+.on-now .plain { padding: 0.875rem; }
 
 /* A field with its button, filling the line */
 .put { display: flex; }
