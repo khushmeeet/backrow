@@ -27,6 +27,11 @@ globalThis.BackrowMedia = {
     const p = new URL(href).pathname;
     return p === '/watch' || /\/watch\/\d+/.test(p);
   },
+  // Netflix's own way in, which leads on to the title.
+  isSignIn(href) {
+    const u = new URL(href);
+    return u.hostname.endsWith('.netflix.com') && /^(?:\/[a-z]{2}(?:-[a-z]{2,4})?)?\/(?:login|signup)/i.test(u.pathname);
+  },
   same(a, b) { return !!a && !!b && a.service === b.service && a.id === b.id; },
   key(m) { return m ? `${m.service}:${m.id}` : ''; },
 };

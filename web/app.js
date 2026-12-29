@@ -214,7 +214,7 @@ function fromExtension(m) {
       break;
     case 'ext':
       hasExtension = true;
-      leads = !!me;
+      leads = !!me && m.leads !== false;
       drawSetup();
       if (me && m.movie) watch(true); // we reloaded; the movie didn't
       else if (me && m.was) watch(false); // the extension did, and let go of it
@@ -229,7 +229,10 @@ function fromExtension(m) {
       watch(false);
       break;
     case 'put':
-      if (me) net.send(m);
+      if (me && !net.open) {
+        problem('The connection to the room is down, so that wasn’t put on. Try again once it’s back.');
+        toExtension({ t: 'front' }); // they pressed the button in another tab
+      } else if (me) net.send(m);
       else waitingPut = { link: m.link, title: m.title };
       break;
     case 'no-access':

@@ -24,6 +24,7 @@ const session = {
 const post = (port, m) => { try { port?.postMessage(m); } catch { /* its tab just went away */ } };
 const isRoom = (url) => { try { return new URL(url).origin === ROOM; } catch { return false; } };
 const getTab = async (id) => { try { return id ? await api.tabs.get(id) : null; } catch { return null; } };
+const tabOf = (port) => getTab(port?.sender.tab.id); // as it is now: it may have moved to another window
 
 async function bringForward(tab) {
   await api.tabs.update(tab.id, { active: true });
@@ -77,7 +78,9 @@ function roomPort(port) {
       }
       api.storage.local.set({ roomUrl: port.sender.url });
       const { movieTab, pending } = await session.get();
-      post(port, { t: 'ext', movie: room === port && !!(await getTab(movieTab)), was: m.watching });
+      const movieIn = await getTab(movieTab);
+      const leads = room === port; // asked last: another tab may have taken over meanwhile
+      post(port, { t: 'ext', leads, movie: leads && !!movieIn, was: m.watching });
       if (pending) {
         await session.set({ pending: null });
         post(port, { t: 'put', ...pending });
@@ -86,7 +89,12 @@ function roomPort(port) {
       return;
     }
     if (port !== room) return;
-    if (m.t === 'open') open(m).catch(() => post(room, { t: 'left' }));
+    if (m.t === 'open') {
+      open(m).catch(() => {
+        post(room, { t: 'left' });
+        release();
+      });
+    } else if (m.t === 'front') show(await tabOf(port));
     else if (m.t === 'close') release();
     else post(movie, m);
   });
@@ -96,7 +104,7 @@ function roomPort(port) {
       room = [...rooms].filter(([, inside]) => inside).at(-1)?.[0] ?? null;
       if (room) { // another tab they had come in from
         const { movieTab } = await session.get();
-        post(room, { t: 'ext', movie: !!(await getTab(movieTab)) });
+        post(room, { t: 'ext', leads: true, movie: !!(await getTab(movieTab)) });
         post(movie, { t: 'room' });
         return;
       }
@@ -144,23 +152,33 @@ async function open(m) {
   if (!Media.valid(m)) return;
   const site = m.service === 'youtube' ? 'https://www.youtube.com/*' : 'https://www.netflix.com/*';
   // Without leave the tab would be no use, and would cover the page that says why.
-  if (!(await api.permissions.contains({ origins: [site] }))) return post(room, { t: 'no-access', service: m.service });
+  const { movieTab, sent, candidate } = await session.get();
+  if (!(await api.permissions.contains({ origins: [site] }))) {
+    post(room, { t: 'no-access', service: m.service });
+    if (candidate) { // they're there, waiting for it to open
+      await session.set({ candidate: null });
+      await show(await tabOf(room));
+    }
+    return;
+  }
 
-  const { movieTab, candidate } = await session.get();
   const fits = (t) => t?.url && Media.same(Media.parse(t.url), m) && Media.isPlayer(t.url);
   const old = await getTab(movieTab);
+  const here = await tabOf(room);
   const picked = await getTab(candidate);
   const ready = fits(old) ? old : fits(picked) ? picked : null;
   if (ready) {
     await session.set({ movieTab: ready.id, sent: Media.key(m), candidate: null });
     await inject(ready.id).catch(() => {}); // if it's still loading, onUpdated does it
-    if (!(await show(ready, room?.sender.tab))) await openAfresh(m, ready);
+    if (!(await show(ready, here))) await openAfresh(m, ready);
     return;
   }
   if (!old) return openAfresh(m);
+  // Halfway through signing in, on the way there. Starting over would lose what they've typed.
+  if (sent === Media.key(m) && old.url && Media.isSignIn(old.url)) return void await show(old, here);
   await session.set({ sent: Media.key(m), candidate: null });
   const tab = await api.tabs.update(old.id, { url: Media.url(m) }); // onUpdated puts the script in as the page loads
-  if (!(await show(tab, room?.sender.tab))) await openAfresh(m, tab);
+  if (!(await show(tab, here))) await openAfresh(m, tab);
 }
 
 // Opens the movie in a new tab, in place of one that can't be brought forward.
@@ -223,7 +241,7 @@ api.action.onClicked.addListener(async (tab) => {
   const put = media && { link: Media.url(media), title: pageTitle(tab.title) };
 
   const port = room ?? [...rooms.keys()].at(-1);
-  const roomTab = await getTab(port?.sender.tab.id);
+  const roomTab = await tabOf(port);
   if (roomTab) {
     if (put) post(port, { t: 'put', ...put });
     const movieIn = await getTab(movieTab);

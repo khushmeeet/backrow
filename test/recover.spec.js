@@ -394,3 +394,36 @@ test('a title put on while someone’s connection was down still opens for them'
   l.mend();
   await sam.watch();
 });
+
+test('a paused movie doesn’t wait for someone whose room page was reloaded', async ({ friend }) => {
+  const [ana, sam] = await watching(friend);
+  await sam.room.reload();
+  await sam.comeIn();
+  await expect(ana.person('Sam')).toHaveCount(1);
+  await expect(ana.person('Sam')).not.toContainText('Not watching');
+  await button(ana, 'Play').click();
+  await inStep(ana, sam);
+  await expect(ana.room.locator('#hold')).toBeHidden();
+});
+
+test('of two room tabs, only the last one in believes it leads the movie', async ({ friend }) => {
+  const [, sam] = await watching(friend);
+  const first = sam.room;
+  sam.room = await sam.context.newPage();
+  await sam.comeIn();
+  await expect(sam.room.locator('.person.me')).not.toContainText('Not watching');
+  // Both say hello at once, as when the browser restarts the extension, and the
+  // answer to the first comes after the second has taken over.
+  const worker = sam.context.serviceWorkers()[0];
+  await worker.evaluate(() => {
+    const { get } = chrome.storage.session;
+    chrome.storage.session.get = async (...a) => { await new Promise((ok) => setTimeout(ok, 500)); return get.apply(chrome.storage.session, a); };
+  });
+  const hello = (p, watching) => p.evaluate((w) => postMessage({ backrow: 'page', m: { t: 'hello', in: true, watching: w } }, location.origin), watching);
+  await hello(first, false);
+  await hello(sam.room, true);
+  await first.waitForTimeout(1500);
+  await first.getByRole('button', { name: 'Go to the movie' }).click();
+  await expect(first.locator('.person.me')).not.toContainText('Not watching');
+  await expect(sam.room.locator('.person.me')).toContainText('Not watching');
+});

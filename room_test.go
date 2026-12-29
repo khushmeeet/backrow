@@ -173,9 +173,10 @@ func TestJoiningAPausedMovieIsNotLate(t *testing.T) {
 	c.watcher("Ana")
 	sam := c.join("Sam")
 	c.watch(sam, true, c.now)
-	c.status(sam, film.ID, blockBuffering, false, 0, c.now)
 	c.play(c.now)
-	c.isRunning(false) // it waits for Sam to load
+	c.isRunning(false) // it waits for Sam, whose player hasn't said a thing yet
+	c.status(sam, film.ID, blockBuffering, false, 0, c.now)
+	c.isRunning(false)
 	c.status(sam, film.ID, blockNone, true, 0, c.now)
 	c.isRunning(true)
 }
@@ -334,6 +335,17 @@ func TestThePlayerKnowsBestWhatATitleIsCalled(t *testing.T) {
 	// Netflix answers for an episode with its show.
 	if c.describe(film.ID, About{"A Show", "https://1.nflxso.net/a.jpg"}) || c.media.Title != "A Show · E3" {
 		t.Fatalf("looked up again, and it's called %q", c.media.Title)
+	}
+	// Nor when the episode is put on another day, whatever the browser tab says.
+	c.put(clip, c.now)
+	c.put(Media{Service: "netflix", ID: film.ID, Title: "Home"}, c.now)
+	if c.describe(film.ID, About{Title: "A Show"}) || c.media.Title != "A Show · E3" {
+		t.Fatalf("put on again, and it's called %q", c.media.Title)
+	}
+	// A browser tab's name is only a stopgap.
+	c.put(Media{Service: "netflix", ID: film2.ID, Title: "Home"}, c.now)
+	if !c.describe(film2.ID, About{Title: "A Film"}) || c.media.Title != "A Film" {
+		t.Fatalf("looked up, and it's still called %q", c.media.Title)
 	}
 }
 

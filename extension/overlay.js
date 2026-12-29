@@ -237,12 +237,12 @@ globalThis.BackrowOverlay ??= (() => {
       clearTimeout(idleTimer);
       idleTimer = setTimeout(rest, IDLE);
     }
-    // The controls go, unless the mouse is resting on them or holding a slider.
+    // The controls go, unless they're in use. Taking the keyboard away from a
+    // slider would hand its next arrow key to the player, and move everyone.
     function rest() {
-      if (tools.matches(':hover, :active')) return moved();
+      if (tools.matches(':hover, :active, :focus-within')) return moved();
       side.classList.remove('awake');
       openVolumes(false);
-      if (tools.contains(root.activeElement)) root.activeElement.blur();
     }
     for (const type of ['pointermove', 'keydown']) window.addEventListener(type, moved, true);
 

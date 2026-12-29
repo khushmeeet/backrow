@@ -82,6 +82,7 @@ type Act struct {
 type Place struct {
 	Position float64   `json:"position"`
 	Title    string    `json:"title,omitempty"`
+	Named    bool      `json:"named,omitempty"` // as in Media
 	Duration float64   `json:"duration,omitempty"`
 	Seen     time.Time `json:"seen"`
 }
@@ -150,7 +151,7 @@ func (r *Room) keepPlace(now time.Time) {
 	if d := r.media.Duration; d > 0 && p > d-atEnd {
 		p = 0 // finished: next time starts from the beginning
 	}
-	r.places[r.media.key()] = Place{p, r.media.Title, r.media.Duration, now}
+	r.places[r.media.key()] = Place{p, r.media.Title, r.media.Named, r.media.Duration, now}
 	for len(r.places) > maxPlaces {
 		oldest := ""
 		for k, v := range r.places {
@@ -218,6 +219,9 @@ func (r *Room) watch(m *Member, on bool, now time.Time) {
 	}
 	m.block, m.ignored = blockNone, false
 	m.late = on && r.playing
+	if on && !r.playing {
+		m.block = blockLoading // until their player says otherwise
+	}
 	m.Watching = on
 	if !on && r.watchers() == 0 && r.playing {
 		r.playing, r.last = false, nil
@@ -256,8 +260,8 @@ func (r *Room) change(to Media, by *Member, playing bool, now time.Time) {
 	r.keepPlace(now)
 	r.playing, r.running, r.last = false, false, nil
 	place := r.places[to.key()]
-	if to.Title == "" {
-		to.Title = place.Title
+	if to.Title == "" || place.Named {
+		to.Title, to.Named = place.Title, place.Named
 	}
 	to.Duration = place.Duration
 	r.media = &to
@@ -361,20 +365,22 @@ func (r *Room) keepPlaying(now time.Time) bool {
 // setTitle is what the player calls the title that's on. It knows best: it has
 // the episode, where the service may only name the show.
 func (r *Room) setTitle(id, title string) bool {
-	if r.media == nil || r.media.ID != id || title == "" || r.media.Title == title {
+	if r.media == nil || r.media.ID != id || title == "" {
 		return false
 	}
-	r.media.Title = title
-	return true
+	was := *r.media
+	r.media.Title, r.media.Named = title, true
+	return *r.media != was
 }
 
-// describe fills in what the service says about the title that's on.
+// describe fills in what the service says about the title that's on. Its name
+// for it beats one read off a browser tab, which may be the page's: "Home".
 func (r *Room) describe(id string, about About) bool {
 	if r.media == nil || r.media.ID != id {
 		return false
 	}
 	was := *r.media
-	if r.media.Title == "" {
+	if about.Title != "" && !r.media.Named {
 		r.media.Title = about.Title
 	}
 	if about.Picture != "" {

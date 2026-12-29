@@ -125,6 +125,11 @@ func TestARoomOverTheWire(t *testing.T) {
 		members, _ := m["members"].([]any)
 		return slices.ContainsFunc(members, func(p any) bool { return p.(map[string]any)["watching"] == true })
 	})
+	sam.send(msg{"t": "status", "id": "aaaaaaaaaaa", "landed": true, "duration": 600})
+	ana.until("Sam ready", func(m map[string]any) bool {
+		media, _ := m["media"].(map[string]any)
+		return media != nil && media["duration"] == 600.0
+	})
 	ana.send(msg{"t": "play"}) // Ana isn't watching, but anyone can press play
 	sam.until("playing", func(m map[string]any) bool { return m["running"] == true })
 

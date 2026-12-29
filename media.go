@@ -18,6 +18,7 @@ type Media struct {
 	Service  string  `json:"service"`
 	ID       string  `json:"id"`
 	Title    string  `json:"title"`
+	Named    bool    `json:"named,omitempty"` // the title is what the player itself calls it
 	Duration float64 `json:"duration"`
 	Picture  string  `json:"picture,omitempty"` // see About
 }

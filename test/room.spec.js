@@ -290,8 +290,8 @@ test('someone late lands at the current moment; leaving keeps the place', async 
   await ana.put(CLIP);
   await ana.watch();
   await ana.room.getByRole('button', { name: 'Play' }).click();
-  await ana.paused(false);
-  await ana.movie.waitForTimeout(1000);
+  // Under way from the start, and not still where YouTube left off.
+  await expect.poll(() => ana.player().then((p) => !p.paused && p.at > 2 && p.at < 20)).toBe(true);
   await ana.standin('seek', 200);
   await ana.movie.waitForTimeout(500);
 
@@ -513,9 +513,9 @@ test('a video that won’t start without a click asks for one, and catches up', 
   await ana.room.getByRole('button', { name: 'Play' }).click();
   await expect.poll(() => !!ana.movie && !!sam.movie).toBe(true); // both tabs are open
   await ana.overlay('button').getByText('Start watching').click();
-  await ana.paused(false);
+  await expect(ana.overlay('[role=status]').first()).toContainText('Waiting for Sam to load');
   await sam.overlay('button').getByText('Start watching').click();
-  await sam.paused(false);
+  await Promise.all([ana.paused(false), sam.paused(false)]);
   await inStep(ana, sam);
   await expect(sam.overlay('button').getByText('Start watching')).toBeHidden();
 });
@@ -834,6 +834,18 @@ test('over the movie, the volumes stay open while the mouse is on them, and bein
   await expect(friends).toBeHidden(); // they close as the controls go
   await expect.poll(() => ana.opacity('.tools')).toBe('0');
 
+  // Nor does the keyboard lose its place: the player would take the next arrow key.
+  await ana.reach();
+  await ana.control('Sound').click();
+  await ana.reach(); // so it isn't the mouse that keeps them
+  await ana.overlay('input').nth(1).focus();
+  await ana.movie.keyboard.press('ArrowLeft');
+  await ana.movie.waitForTimeout(4000);
+  await ana.movie.keyboard.press('ArrowLeft');
+  await expect(ana.overlay('input').nth(1)).toHaveValue('0.98');
+  await ana.overlay('input').nth(1).blur();
+  await expect.poll(() => ana.opacity('.tools')).toBe('0');
+
   await expect(ana.overlay('.muted')).toBeHidden();
   await ana.movie.keyboard.press('v');
   await expect(ana.control('Unmute')).toBeVisible();
@@ -954,6 +966,11 @@ for (const [how, stubborn] of [['by way of the room', false], ['in a new tab if 
     await ana.put(CLIP);
     await ana.watch();
     const worker = ana.context.serviceWorkers()[0];
+    // The room has since been moved to a window of its own.
+    const roomWindow = await worker.evaluate(async () => {
+      const [room] = await chrome.tabs.query({ url: 'http://localhost/*' });
+      return (await chrome.windows.create({ tabId: room.id })).id;
+    });
     const before = await worker.evaluate(async (stubborn) => {
       const { movieTab } = await chrome.storage.session.get('movieTab');
       const { update } = chrome.tabs;
@@ -968,6 +985,9 @@ for (const [how, stubborn] of [['by way of the room', false], ['in a new tab if 
         ? Promise.resolve([{ result: shows === movieTab ? 'visible' : 'hidden' }])
         : run.call(chrome.scripting, o));
       globalThis.inFront = () => shows === movieTab;
+      globalThis.raised = [];
+      const raise = chrome.windows.update;
+      chrome.windows.update = (id, change) => { globalThis.raised.push(id); return raise.call(chrome.windows, id, change); };
       return movieTab;
     }, stubborn);
 
@@ -979,8 +999,63 @@ for (const [how, stubborn] of [['by way of the room', false], ['in a new tab if 
     } else {
       await expect.poll(() => worker.evaluate(() => globalThis.inFront())).toBe(true);
       expect(await now()).toBe(before);
+      expect(await worker.evaluate(() => globalThis.raised)).toContain(roomWindow);
     }
     await ana.watch();
     await expect(ana.person('Ana')).not.toContainText('Not watching');
   });
 }
+
+test('going to the movie while signing in to Netflix doesn’t start that over', async ({ friend }) => {
+  const ana = await friend('Ana');
+  await ana.comeIn();
+  await ana.put(FILM);
+  await ana.watch();
+  await ana.movie.goto('https://www.netflix.com/login?nextpage=1');
+  await ana.movie.locator('#search').fill('a code');
+  await ana.go();
+  await ana.movie.waitForTimeout(1500);
+  expect(ana.movie.url()).toContain('/login');
+  await expect(ana.movie.locator('#search')).toHaveValue('a code');
+  // Anywhere else that isn't the title, it goes there.
+  await ana.movie.goto('https://www.netflix.com/browse');
+  await ana.go();
+  await expect.poll(() => ana.movie.url()).toBe(FILM);
+  await ana.watch();
+});
+
+test('when the toolbar button can’t put a video on, the room comes forward to say why', async ({ friend }) => {
+  const ana = await friend('Ana');
+  await ana.room.routeWebSocket(/\/ws$/, (ws) => {
+    if (ana.cut) { ws.close(); return; }
+    ws.connectToServer();
+    ana.line = ws;
+  });
+  await ana.comeIn();
+  const worker = ana.context.serviceWorkers()[0];
+  const tab = await ana.context.newPage();
+  await tab.goto(FILM);
+  const press = async () => {
+    await tab.bringToFront();
+    await worker.evaluate(async () => {
+      const [t] = await chrome.tabs.query({ url: 'https://www.netflix.com/*' });
+      await chrome.tabs.update(t.id, { active: true });
+      chrome.action.onClicked.dispatch(t);
+    });
+  };
+  const roomInFront = () => worker.evaluate(async () => (await chrome.tabs.query({ url: 'http://localhost/*' }))[0].active);
+
+  ana.cut = true;
+  await ana.line.close();
+  await expect(ana.room.locator('#offline')).toBeVisible();
+  await press();
+  await expect.poll(roomInFront).toBe(true);
+  await expect(ana.room.locator('#problem')).toContainText('wasn’t put on');
+  ana.cut = false;
+  await expect(ana.room.locator('#offline')).toBeHidden();
+
+  await worker.evaluate(() => { chrome.permissions.contains = async () => false; });
+  await press();
+  await expect(ana.room.locator('#problem')).toContainText('Backrow isn’t allowed on Netflix yet');
+  await expect.poll(roomInFront).toBe(true);
+});

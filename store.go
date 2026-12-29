@@ -63,7 +63,7 @@ func (s *Store) Room() *Room {
 	r.places = maps.Clone(s.data.Places)
 	if m := s.data.Media; m != nil {
 		if media, ok := validMedia(m.Service, m.ID); ok {
-			media.Title, media.Duration, media.Picture = m.Title, m.Duration, m.Picture
+			media.Title, media.Named, media.Duration, media.Picture = m.Title, m.Named, m.Duration, m.Picture
 			r.media = &media
 			r.pos = r.places[media.key()].Position
 		}
