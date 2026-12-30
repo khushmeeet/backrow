@@ -1,0 +1,52 @@
+# One Fly Machine runs the Backrow server on backrow.party, with the room's
+# file on a volume at /data. Deploy from the repository root with
+# `fly deploy`; the README's "Run it on Fly" covers the first time.
+
+app = "backrow"
+primary_region = "sjc"
+
+kill_signal = "SIGTERM"
+kill_timeout = "10s"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  # Written into every extension that friends download, and the only origin
+  # the room's WebSocket accepts. Change it only before anyone installs one.
+  BACKROW_URL = "https://backrow.party"
+
+[mounts]
+  source = "backrow_data"
+  destination = "/data"
+  initial_size = "1gb"
+  snapshot_retention = 14
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # The room lives in the server's memory, and a restart pauses the movie, so
+  # the machine must never be stopped for looking idle.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [http_service.concurrency]
+    type = "connections"
+    soft_limit = 200
+    hard_limit = 500
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "15s"
+    timeout = "5s"
+    method = "GET"
+    path = "/healthz"
+
+[[restart]]
+  policy = "on-failure"
+  retries = 10
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
