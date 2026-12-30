@@ -37,7 +37,7 @@ func newServer(t *testing.T) *server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hub := NewHub(store, new(Relay).ICE, func(context.Context, Media) string { return "Looked up" })
+	hub := NewHub(store, new(Relay).ICE, func(context.Context, Media) About { return About{"Looked up", "https://i.ytimg.com/a.jpg"} })
 	public, _ := url.Parse("https://backrow.party")
 	hub.Origin = public.Host
 	s := &server{t: t, hub: hub, store: store, http: httptest.NewServer(routes(store.Key(), public, hub))}
@@ -125,6 +125,11 @@ func TestARoomOverTheWire(t *testing.T) {
 		members, _ := m["members"].([]any)
 		return slices.ContainsFunc(members, func(p any) bool { return p.(map[string]any)["watching"] == true })
 	})
+	sam.send(msg{"t": "status", "id": "aaaaaaaaaaa", "landed": true, "duration": 600})
+	ana.until("Sam ready", func(m map[string]any) bool {
+		media, _ := m["media"].(map[string]any)
+		return media != nil && media["duration"] == 600.0
+	})
 	ana.send(msg{"t": "play"}) // Ana isn't watching, but anyone can press play
 	sam.until("playing", func(m map[string]any) bool { return m["running"] == true })
 
@@ -145,6 +150,9 @@ func TestARoomOverTheWire(t *testing.T) {
 		t.Fatalf("after coming back: %v", st)
 	}
 
+	ana.send(msg{"t": "rename", "name": "Movie crew"})
+	back.until("the room's new name", func(m map[string]any) bool { return m["name"] == "Movie crew" })
+
 	// Closing the last watcher's seat keeps the place, in the file too.
 	back.send(msg{"t": "leave"})
 	ana.until("paused", func(m map[string]any) bool { return m["t"] == "state" && m["playing"] == false })
@@ -155,8 +163,8 @@ func TestARoomOverTheWire(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.Key() != s.store.Key() || again.Room().media.Title != "Looked up" {
-		t.Fatalf("after a restart: key %q, media %+v", again.Key(), again.Room().media)
+	if r := again.Room(); again.Key() != s.store.Key() || r.name != "Movie crew" || r.media.Title != "Looked up" || r.media.Picture == "" {
+		t.Fatalf("after a restart: key %q, name %q, media %+v", again.Key(), r.name, r.media)
 	}
 }
 
@@ -278,7 +286,7 @@ func TestWhoIsTurnedAwayAtTheDoor(t *testing.T) {
 		t.Fatalf("a seventh person got %v", e)
 	}
 	last.send(msg{"t": "leave"})
-	late.until("room for one more", func(m map[string]any) bool { return m["t"] == "state" && m["full"] == false })
+	late.until("room for one more", func(m map[string]any) bool { return m["t"] == "state" && m["space"] == 1.0 })
 	late.send(msg{"t": "enter", "name": "  "})
 	if e := late.kind("error"); e["code"] != "name" {
 		t.Fatalf("someone with no name got %v", e)
@@ -305,39 +313,93 @@ type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+// services stands in for YouTube and Netflix: what's at each address. Anything
+// else isn't there.
+func services(t *testing.T, at map[string]string) {
+	was := serviceClient.Transport
+	t.Cleanup(func() { serviceClient.Transport = was })
+	serviceClient.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		if name := r.Header.Get("User-Agent"); name == "" || strings.HasPrefix(name, "Go-") {
+			t.Errorf("asked %s as %q, which Netflix doesn't answer", r.URL.Host, name)
+		}
+		body, ok := at[r.URL.String()]
+		res := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/html"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}
+		if !ok {
+			res.StatusCode = 404
+		}
+		if strings.HasSuffix(r.URL.Path, ".jpg") {
+			res.Header.Set("Content-Type", "image/jpeg")
+		}
+		return res, nil
+	})
+}
+
 func TestLookingUpATitle(t *testing.T) {
-	was := titleClient.Transport
-	t.Cleanup(func() { titleClient.Transport = was })
+	const (
+		clipAt  = "https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3Daaaaaaaaaaa"
+		filmAt  = "https://www.netflix.com/title/80000001"
+		large   = "https://i.ytimg.com/vi/aaaaaaaaaaa/maxresdefault.jpg"
+		small   = "https://i.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg"
+		artwork = "https://occ-0-1.1.nflxso.net/art.jpg?r=1&amp;s=2"
+	)
+	filmPage := func(picture string) string {
+		return `<title>Watch A Film | Netflix Official Site</title><meta data-rh="true" property="og:image" content="` + picture + `"/>`
+	}
 	for _, c := range []struct {
-		media      Media
-		status     int
-		body, want string
+		media Media
+		at    map[string]string
+		want  About
 	}{
-		{clip, 200, `{"title":"Tom &amp; Jerry"}`, "Tom & Jerry"},
-		{clip, 200, `not JSON`, ""},
-		{clip, 404, `{"title":"Not Found"}`, ""},
-		{clip, 200, `{"title":"` + strings.Repeat("é", 200) + `"}`, strings.Repeat("é", 139) + "…"},
-		{film, 200, `<title>Watch A Film | Netflix Official Site</title>`, "A Film"},
-		{film, 500, `<title>Watch A Film | Netflix Official Site</title>`, ""},
+		{clip, map[string]string{clipAt: `{"title":"Tom &amp; Jerry"}`, large: "x", small: "x"}, About{"Tom & Jerry", large}},
+		{clip, map[string]string{clipAt: `{"title":"Old"}`, small: "x"}, About{"Old", small}},
+		{clip, map[string]string{clipAt: `{"title":"` + strings.Repeat("é", 200) + `"}`}, About{Title: strings.Repeat("é", 139) + "…"}},
+		{clip, map[string]string{clipAt: `not JSON`, large: "x"}, About{}},
+		{clip, nil, About{}},
+		{film, map[string]string{filmAt: filmPage(artwork)}, About{"A Film", "https://occ-0-1.1.nflxso.net/art.jpg?r=1&s=2"}},
+		{film, map[string]string{filmAt: filmPage("https://evil.example/.nflxso.net/art.jpg")}, About{Title: "A Film"}},
+		{film, map[string]string{filmAt: `<title>Netflix</title>`}, About{}},
+		{film, nil, About{}},
 	} {
-		var asked *url.URL
-		titleClient.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
-			asked = r.URL
-			return &http.Response{StatusCode: c.status, Body: io.NopCloser(strings.NewReader(c.body)), Request: r}, nil
-		})
-		if got := lookUpTitle(t.Context(), c.media); got != c.want {
-			t.Errorf("%s, %d %.40s: %q, want %q", c.media.Service, c.status, c.body, got, c.want)
-		}
-		if c.media == film && asked.String() != "https://www.netflix.com/title/80000001" {
-			t.Errorf("asked %s", asked)
-		}
-		if c.media == clip && (asked.Host != "www.youtube.com" || asked.Query().Get("url") != "https://www.youtube.com/watch?v=aaaaaaaaaaa") {
-			t.Errorf("asked %s", asked)
+		services(t, c.at)
+		if got := lookUp(t.Context(), c.media); got != c.want {
+			t.Errorf("%s with %v: %+v, want %+v", c.media.Service, c.at, got, c.want)
 		}
 	}
-	titleClient.Transport = roundTrip(func(*http.Request) (*http.Response, error) { return nil, io.ErrUnexpectedEOF })
-	if got := lookUpTitle(t.Context(), clip); got != "" {
-		t.Errorf("with no answer: %q", got)
+	serviceClient.Transport = roundTrip(func(*http.Request) (*http.Response, error) { return nil, io.ErrUnexpectedEOF })
+	if got := lookUp(t.Context(), clip); got != (About{}) {
+		t.Errorf("with no answer: %+v", got)
+	}
+}
+
+func TestOnlyThePictureOfWhatsOnIsSent(t *testing.T) {
+	const at = "https://i.ytimg.com/a.jpg"
+	s := newServer(t)
+	get := func(id string) (int, string) {
+		t.Helper()
+		res, err := http.Get(s.room + "/picture/" + id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res.StatusCode, res.Header.Get("Content-Type") + " " + string(b)
+	}
+	services(t, map[string]string{at: "a picture", "https://www.netflix.com/": "a page"})
+	if code, _ := get(clip.ID); code != 404 {
+		t.Errorf("with nothing on: %d", code)
+	}
+	on := clip
+	on.Picture = at
+	s.hub.room.put(on, time.Now())
+	if code, got := get(clip.ID); code != 200 || got != "image/jpeg a picture" {
+		t.Errorf("what's on: %d %q", code, got)
+	}
+	if code, _ := get(film.ID); code != 404 {
+		t.Errorf("another title: %d", code)
+	}
+	s.hub.room.media.Picture = "https://www.netflix.com/"
+	if code, _ := get(clip.ID); code != 404 {
+		t.Errorf("something that isn't a picture: %d", code)
 	}
 }
 

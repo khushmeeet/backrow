@@ -15,13 +15,13 @@ Everyone streams in their own browser, from their own accounts. Backrow shares o
 ## A movie night
 
 1. Everyone opens the same bookmarked link. It never changes.
-2. They press **Come in**. The microphone connects and they can already hear each other.
-3. Someone pastes a Netflix or YouTube link, or clicks the Backrow button on the video’s page. Everyone sees what’s on.
-4. Each person presses **I’m in**. The movie or video opens at the right moment.
+2. The front door shows who’s here and what’s on. They press **Come in**. The microphone connects and they can already hear each other.
+3. Someone pastes a Netflix or YouTube link, or clicks the Backrow button on the video’s page.
+4. It opens for everyone in the room, in a tab of its own.
 5. Anyone presses play, and it starts for everyone who is watching. One person is enough.
 6. Faces sit in small bubbles over the movie. The movie gets quieter while a friend speaks.
 7. Anyone pauses. The faces grow so people can chat, and shrink again when the movie resumes.
-8. Someone arrives late, presses **I’m in**, and lands at the current moment.
+8. Someone arrives late, presses **Come in**, and the movie opens at the current moment.
 
 Setup happens once per person: install the extension, then allow it on Netflix, YouTube and the room’s address.
 
@@ -32,13 +32,16 @@ Setup happens once per person: install the extension, then allow it on Netflix, 
 - One room per group, at one secret link on backrow.party. There are no accounts; a friend types a name once and the browser remembers it.
 - There is no host. Anyone can put something on, play, pause or jump.
 - Six people at most, because calls run directly between browsers.
-- The room remembers what’s on and where the group stopped in each title.
+- The room can have a name. Anyone in it can change it.
+- The room remembers its name, what’s on, and where the group stopped in each title.
 
 ### Playback
 
 | When | The room |
 | --- | --- |
-| A title is put on | Opens it paused; anyone can press play, even alone |
+| A title is put on | Opens it paused for everyone in the room; anyone can press play, even alone |
+| Someone comes in while something is on | Opens it for them |
+| Someone closes the movie tab | Leaves them on the call; it opens again when a friend puts something on, or when they press Go to the movie |
 | Someone is in the room but not watching | Never waits for them |
 | A watcher buffers for more than 1.2 seconds, or gets an ad | Holds the movie and says who for, until they’re back or anyone presses Keep playing |
 | Someone arrives late | Keeps playing; they land at the current moment |
@@ -57,7 +60,7 @@ Setup happens once per person: install the extension, then allow it on Netflix, 
 - The movie drops to 35% volume while a friend speaks, then returns gently. This can be turned off.
 - Friends and the movie have separate volume sliders, on the room page and over the movie.
 - **V** mutes and unmutes from the movie tab, and Shift+V turns the camera on or off. “You’re muted” stays on screen while the microphone is off.
-- Faces fade after six quiet seconds, grow when the movie is paused, and can be hidden.
+- Faces sit in a column halfway down the right edge, clear of the site’s own controls. They fade after six quiet seconds, grow when the movie is paused, and can be hidden. Small buttons show under them when the mouse moves; one opens the volumes.
 - Headphones are recommended. On speakers, the microphone picks up the movie and sends it to everyone late.
 
 ## Chrome and Safari
@@ -113,11 +116,12 @@ Phones, tablets, TVs and other browsers can join the call but can’t follow the
 <===>  voice and faces, straight between friends (: is the same line)
 ```
 
-The server is one Go program with no database. A small file keeps the room’s key, what’s on, and the group’s place in each title. The page uses bevel.css and plain JavaScript.
+The server is one Go program with no database. A small file keeps the room’s key and name, what’s on, and the group’s place in each title. The page uses bevel.css and plain JavaScript.
 
 **Privacy**
 
 - Voice and faces go directly between friends’ browsers, encrypted. The server never receives them.
+- A title’s artwork comes through the server, so Netflix and YouTube don’t learn who is at the door.
 - The room link is the key. Anyone who has it can come in, so it’s never passed on to other sites.
 - The extension can reach only netflix.com, youtube.com and the room’s address, and it acts only in the movie tab the room uses.
 - Some networks block direct calls. An optional relay carries the encrypted call for them; [Cloudflare’s is free for the first 1,000 GB a month](https://developers.cloudflare.com/realtime/sfu/platform/pricing/).
@@ -126,7 +130,7 @@ The server is one Go program with no database. A small file keeps the room’s k
 
 **Web first.** Backrow starts with Chrome and Safari on a computer. Other platforms, such as TVs and phones, come once that works.
 
-**Version 0.4, built:** the permanent room, the call, Netflix and YouTube sync, the Backrow toolbar button, faces over the movie, the volume dip, and extension packages for Chrome and Safari.
+**Version 0.5, built:** the permanent room, the call, Netflix and YouTube sync, the Backrow toolbar button, faces over the movie, the volume dip, and extension packages for Chrome and Safari.
 
 **Next, in order:**
 
@@ -140,7 +144,7 @@ The server is one Go program with no database. A small file keeps the room’s k
 
 ## First test night
 
-Version 0.4 has only met stand-ins for Netflix and YouTube, in Chromium. These checks need real accounts and a friend.
+Version 0.5 has only met stand-ins for Netflix and YouTube, in Chromium. These checks need real accounts and a friend.
 
 - [ ] Netflix and YouTube open, start and jump correctly in Chrome
 - [ ] The same in Safari

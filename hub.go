@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,7 +20,7 @@ type Hub struct {
 	Origin string // the room's public host, when a proxy in front changes ours
 
 	ice   func(context.Context) json.RawMessage
-	title func(context.Context, Media) string
+	about func(context.Context, Media) About
 	store *Store
 
 	mu    sync.Mutex
@@ -62,8 +63,8 @@ type inbound struct {
 
 type msg map[string]any
 
-func NewHub(store *Store, ice func(context.Context) json.RawMessage, title func(context.Context, Media) string) *Hub {
-	return &Hub{store: store, room: store.Room(), ice: ice, title: title, conns: map[*conn]bool{}, now: time.Now, patience: 10 * time.Second}
+func NewHub(store *Store, ice func(context.Context) json.RawMessage, about func(context.Context, Media) About) *Hub {
+	return &Hub{store: store, room: store.Room(), ice: ice, about: about, conns: map[*conn]bool{}, now: time.Now, patience: 10 * time.Second}
 }
 
 func (h *Hub) Serve(w http.ResponseWriter, r *http.Request) {
@@ -200,9 +201,10 @@ func (h *Hub) broadcast() {
 	}
 }
 
-// note tells everyone in the room who did something, for the line that says
-// "Sam paused".
-func (h *Hub) note(by *Member, what string, at float64) {
+// did remembers who did something to the movie, and tells everyone in the room,
+// for the line that says "Sam paused it".
+func (h *Hub) did(by *Member, what string, at float64) {
+	h.room.last = &Act{by.ID, by.Name, what, at}
 	for c := range h.conns {
 		if c.member != nil {
 			h.send(c, msg{"t": "note", "by": by.ID, "name": by.Name, "what": what, "at": at})
@@ -227,6 +229,8 @@ func (h *Hub) handle(c *conn, in inbound) {
 	case "leave":
 		c.member = nil
 		r.leave(m, now)
+	case "rename":
+		r.rename(in.Name)
 	case "put":
 		media, ok := parseLink(in.Link)
 		if in.Link == "" {
@@ -238,8 +242,8 @@ func (h *Hub) handle(c *conn, in inbound) {
 		}
 		media.Title = cleanTitle(in.Title)
 		if r.put(media, now) {
-			h.note(m, "put", 0)
-			h.nameTitle(media)
+			h.did(m, "put", 0)
+			h.lookUp(media)
 		} else {
 			h.send(c, msg{"t": "error", "code": "already-on"})
 		}
@@ -251,9 +255,9 @@ func (h *Hub) handle(c *conn, in inbound) {
 		media.Title = cleanTitle(in.Title)
 		if r.moved(m, in.From, media, in.Resolved, now) {
 			if !in.Resolved {
-				h.note(m, map[bool]string{true: "next", false: "put"}[in.Next], 0)
+				h.did(m, map[bool]string{true: "next", false: "pick"}[in.Next], 0)
 			}
-			h.nameTitle(media)
+			h.lookUp(media)
 		}
 	case "title":
 		r.setTitle(in.ID, cleanTitle(in.Title))
@@ -263,15 +267,15 @@ func (h *Hub) handle(c *conn, in inbound) {
 		r.status(m, in.ID, in.Block, in.Landed, in.Duration, now)
 	case "play":
 		if r.play(now) {
-			h.note(m, "play", 0)
+			h.did(m, "play", 0)
 		}
 	case "pause":
 		if r.pause(now) {
-			h.note(m, "pause", 0)
+			h.did(m, "pause", 0)
 		}
 	case "jump":
 		if r.jump(in.At, now) {
-			h.note(m, "jump", in.At)
+			h.did(m, "jump", in.At)
 		}
 	case "ended":
 		r.ended(in.ID, now)
@@ -297,21 +301,40 @@ func (h *Hub) changed() {
 	h.broadcast()
 }
 
-// nameTitle fills in what a title is called, if the service will say.
-func (h *Hub) nameTitle(m Media) {
+// lookUp fills in what the service says about a title, if it will.
+func (h *Hub) lookUp(m Media) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		t := h.title(ctx, m)
-		if t == "" {
-			return
-		}
+		about := h.about(ctx, m)
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		if h.room.setTitle(m.ID, t) {
+		if h.room.describe(m.ID, about) {
 			h.changed()
 		}
 	}()
+}
+
+// Picture sends the artwork of the title that's on. Friends get it from here and
+// not from the service, which never learns who's at the door.
+func (h *Hub) Picture(w http.ResponseWriter, r *http.Request) {
+	from := ""
+	h.mu.Lock()
+	if m := h.room.media; m != nil && m.ID == r.PathValue("id") {
+		from = m.Picture
+	}
+	h.mu.Unlock()
+	b, kind := []byte(nil), ""
+	if from != "" {
+		b, kind = ask(r.Context(), from)
+	}
+	if !strings.HasPrefix(kind, "image/") || strings.HasPrefix(kind, "image/svg") {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", kind)
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	_, _ = w.Write(b)
 }
 
 func (h *Hub) gone(c *conn) {

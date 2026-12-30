@@ -48,7 +48,8 @@
       sent = been ? '' : m.sent || '';
       send({ t: 'movie' });
     } else if (m.t === 'room') {
-      send({ t: 'movie' }); // the room tab is back after a reload
+      lastStatus = ''; // the room tab is back after a reload, and hasn't heard
+      send({ t: 'movie' });
     } else if (m.t === 'bye') {
       stop();
     } else if (m.t === 'view') {
@@ -273,8 +274,9 @@
       return;
     }
     if (video.readyState === 0) {
-      // Nothing loaded: a player can sit like this until it's asked to play.
-      if (view.running && now >= waitUntil) start(now);
+      // Nothing loaded: a player can sit like this until it's asked to play, and
+      // the room may be waiting for it, so don't wait for the room.
+      if (view.playing && now >= waitUntil) start(now);
       return;
     }
 
@@ -485,6 +487,7 @@
     if (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && el.type !== 'range') return;
     e.preventDefault();
     e.stopImmediatePropagation();
+    overlay.wake();
     send({ t: e.shiftKey ? 'camera' : 'mic' });
   }, true);
 

@@ -2,7 +2,7 @@
 // their own with the real extension in it.
 import { test as base, chromium, expect } from '@playwright/test';
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createTLS } from 'node:https';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -61,7 +61,14 @@ export const test = base.extend({
     });
     // As a crash would have it: no time to save anything. Answers with the room's link.
     const crash = async () => { await stop('SIGKILL'); return start(); };
-    await use({ url, room: await start(), dir, standins, crash });
+    // Starts again with something else on.
+    const restartWith = async (media) => {
+      await stop();
+      const saved = JSON.parse(readFileSync(path.join(dir, 'room.json')));
+      writeFileSync(path.join(dir, 'room.json'), JSON.stringify({ ...saved, media }));
+      return start();
+    };
+    await use({ url, room: await start(), dir, standins, crash, restartWith });
     await stop();
     rmSync(dir, { recursive: true, force: true });
   },
@@ -142,14 +149,23 @@ class Friend {
     return this;
   }
 
+  get link() { return this.room.getByPlaceholder('Netflix or YouTube link').filter({ visible: true }); }
+
   async put(link) {
-    await this.room.getByLabel('Put something on').fill(link);
+    await this.link.fill(link);
     await this.room.getByRole('button', { name: 'Put it on' }).click();
   }
 
-  // Presses I'm in and waits until this player has landed.
+  // Someone in the room, as this friend sees them.
+  person(name) { return this.room.locator('.person', { hasText: name }); }
+
+  // Opens the movie by hand. It opens by itself the first time.
+  async go() {
+    await this.room.getByRole('button', { name: 'Go to the movie' }).click();
+  }
+
+  // Waits until the movie is open and this player has landed.
   async watch() {
-    await this.room.getByRole('button', { name: 'I’m in' }).click();
     await expect.poll(() => this.movie?.locator('backrow-overlay').count()).toBe(1);
     await expect.poll(() => this.player().then((p) => p.ready)).toBeGreaterThan(2);
     return this;
@@ -167,6 +183,10 @@ class Friend {
   }
 
   overlay(selector) { return this.movie.locator('backrow-overlay').locator(selector); }
+  // One of the small buttons over the movie, which have a name but no words.
+  control(name) { return this.movie.locator('backrow-overlay').getByRole('button', { name, exact: true }); }
+  // How visible a part of the overlay is, from '0' to '1'.
+  opacity(selector) { return this.overlay(selector).evaluate((e) => getComputedStyle(e).opacity); }
   standin(what, ...args) { return this.movie.evaluate(([w, a]) => window.standin[w](...a), [what, args]); }
 
   async reach() {

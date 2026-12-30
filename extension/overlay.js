@@ -1,85 +1,116 @@
-// What Backrow draws over the movie: faces, a small set of controls, and a line
-// at the top when something needs saying. It lives in a shadow root, so the
-// site's styles and Backrow's stay apart.
+// What Backrow draws over the movie: faces down the right side, small controls
+// under them once the mouse moves, and a line at the top when something needs saying. It lives in a shadow
+// root, so the site's styles and Backrow's stay apart.
 globalThis.BackrowOverlay ??= (() => {
   const QUIET = 6000; // faces fade after this long with nobody speaking
+  const IDLE = 3000; // the controls go this long after the mouse stops
 
+  // The colors and buttons are bevel's dark ones, as on the room's page.
   const CSS = `
-    :host { all: initial; }
+    :host {
+      all: initial;
+      --text: #ECE6DC; --muted: #A39B8E; --surface: #1C1916; --surface-alt: #25211D; --border: #36312B; --border-strong: #6A6257;
+      --track: #2E2924; --primary: #2360DA; --focus: #79A8F7; --warning: #F4A59C;
+    }
     :host(:popover-open), :host {
       position: fixed; inset: 0; width: 100vw; height: 100vh; margin: 0; padding: 0; border: 0;
       background: none; overflow: hidden; pointer-events: none; z-index: 2147483647;
-      font: 500 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: #ECE6DC;
+      font: 400 13px/18px system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--text);
     }
     * { box-sizing: border-box; }
     [hidden] { display: none !important; }
-    .side {
-      position: absolute; right: 20px; top: 50%; transform: translateY(-50%);
-      display: flex; flex-direction: column; align-items: flex-end; gap: 12px;
-    }
-    .faces { display: flex; flex-direction: column; align-items: flex-end; gap: 10px; transition: opacity .6s ease; }
+
+    /* Halfway down the right edge, clear of the player's own controls. */
+    .side { --bubble: 108px; position: absolute; right: 24px; top: 50%; transform: translateY(-50%); font-size: 12px; line-height: 20px; }
+    .side.big { --bubble: 148px; }
+
+    .faces { display: flex; flex-direction: column; align-items: flex-end; gap: 12px; transition: opacity .6s ease; }
+    .quiet:not(.big) .faces { opacity: 0; }
+    .faces.off { visibility: hidden; } /* keeps its place, so the controls don't jump */
     .face {
-      --size: 72px;
-      position: relative; width: var(--size); height: var(--size); flex: none;
+      /* Smaller if need be, so the controls below stay on the screen and off the player's: 158px of it. */
+      --size: clamp(36px, (100vh - 2 * 158px + 12px) / var(--n) - 12px, var(--bubble));
+      position: relative; display: grid; place-items: center; flex: none; overflow: hidden;
+      width: var(--size); height: var(--size); border-radius: 50%; background: var(--surface-alt);
+      box-shadow: 0 0 0 1px rgba(255,255,255,.16), 0 2px 8px rgba(0,0,0,.35);
+      font-size: calc(var(--size) * .3); font-weight: 600;
       transition: width .35s cubic-bezier(.2,.8,.2,1), height .35s cubic-bezier(.2,.8,.2,1);
     }
-    .big .face { --size: min(148px, calc((100vh - 260px) / var(--n) - 10px)); }
-    .round {
-      position: absolute; inset: 0; border-radius: 50%; overflow: hidden; display: grid; place-items: center;
-      background: #36312B; box-shadow: 0 0 0 1px rgba(255,255,255,.16), 0 4px 14px rgba(0,0,0,.4);
-      font-size: calc(var(--size) * .34); font-weight: 600; transition: box-shadow .15s ease;
+    .face.speaking { outline: 2px solid var(--focus); outline-offset: 2px; }
+    .face video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .3s; }
+    .face video.live { opacity: 1; }
+    .face.me video { transform: scaleX(-1); }
+
+    /* What hangs below the faces, so they stay still when it appears: the
+       controls or, while those are away, that you're muted. */
+    .tools, .muted { position: absolute; right: 0; top: calc(100% + 12px); transition: opacity .15s; }
+    .tools { display: flex; align-items: center; gap: 6px; opacity: 0; }
+    .side.awake .tools, .tools:focus-within { opacity: 1; pointer-events: auto; }
+    .side.awake .muted, .tools:focus-within + .muted { opacity: 0; }
+    .muted { padding: 2px 10px; white-space: nowrap; color: var(--warning); }
+    .muted span { color: var(--muted); }
+
+    /* The volumes open to the left, in the same thin row. */
+    .volumes {
+      display: flex; gap: 14px; height: 26px; padding: 0 10px;
+      border: 1px solid var(--border-strong); border-radius: 7px; background: var(--surface);
     }
-    .face.speaking .round { box-shadow: 0 0 0 3px #79A8F7, 0 4px 14px rgba(0,0,0,.4); }
-    .round video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .3s; }
-    .round video.live { opacity: 1; }
-    .face.me .round video { transform: scaleX(-1); }
-    .name {
-      position: absolute; bottom: -2px; left: 50%; transform: translateX(-50%); max-width: 100%;
-      padding: 1px 8px; border-radius: 99px; background: rgba(23,20,17,.86); font-size: 11px;
-      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0; transition: opacity .2s;
+    label { display: flex; align-items: center; gap: 8px; width: 128px; }
+
+    .group { display: flex; }
+    .group button { justify-content: center; width: 28px; height: 26px; padding: 0; }
+    .group button + button { margin-left: -1px; }
+    .group button:not(:first-child) { border-top-left-radius: 0; border-bottom-left-radius: 0; }
+    .group button:not(:last-child) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+    .group button:is(:hover, :focus-visible) { position: relative; z-index: 1; }
+    .group button[aria-expanded=true] { color: var(--focus); }
+
+    .box { border: 1px solid var(--border); border-radius: 9px; background: var(--surface); box-shadow: 0 2px 10px rgba(0,0,0,.4); }
+    button {
+      all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px;
+      font-weight: 600; white-space: nowrap; cursor: pointer;
+      border: 1px solid #48423A; border-radius: 7px; background: linear-gradient(#36312B, transparent) #2B2723;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.06), 0 1px 1px rgba(0,0,0,.4);
+      transition: transform 80ms, box-shadow 80ms, background-color 150ms;
     }
-    .big .name { opacity: 1; }
-    .pill {
-      background: rgba(28,25,22,.92); border: 1px solid rgba(255,255,255,.1); border-radius: 12px;
-      box-shadow: 0 6px 24px rgba(0,0,0,.4); pointer-events: auto;
+    button:hover { background-color: #322D28; }
+    button:active { background: #211E1A; box-shadow: inset 0 1px 2px rgba(0,0,0,.45); transform: translateY(1px); }
+    button.primary { color: #fff; border-color: #1A4BAF; background: linear-gradient(#4477E4, transparent) var(--primary); }
+    button.primary:hover { background-color: #1F58CB; }
+    button.primary:active { background: var(--primary); }
+    button:focus-visible, input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+    svg { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+
+    input { --at: 50%; appearance: none; width: 100%; min-width: 0; height: 20px; margin: 0; background: none; cursor: pointer; }
+    input::-webkit-slider-runnable-track {
+      height: 6px; border-radius: 99px; background: linear-gradient(90deg, var(--primary) var(--at), var(--track) var(--at));
+      box-shadow: inset 0 1px 2px rgba(0,0,0,.35), 0 0 0 1px var(--border);
     }
-    .dock { padding: 6px; width: 172px; transition: opacity .3s ease; }
-    .buttons { display: flex; justify-content: space-between; }
-    button { all: unset; cursor: pointer; }
-    button:focus-visible, input:focus-visible { outline: 2px solid #79A8F7; outline-offset: 2px; }
-    .icon { width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; }
-    .icon:hover { background: rgba(255,255,255,.12); }
-    .icon[aria-pressed="false"] { color: #8F877B; }
-    .icon.mic[aria-pressed="false"] { color: #F4A59C; }
-    svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-    label { display: grid; grid-template-columns: 50px 1fr; align-items: center; gap: 6px; padding: 5px 6px 2px; font-size: 12px; color: #CFC7BA; }
-    input { width: 100%; margin: 0; accent-color: #79A8F7; }
-    .quiet .faces, .idle .dock { opacity: 0; }
-    .idle .dock:not(:hover):not(:focus-within) { pointer-events: none; }
-    .dock:hover, .dock:focus-within { opacity: 1 !important; }
-    .big .faces { opacity: 1; }
-    .muted { padding: 5px 12px; border-radius: 99px; color: #F4A59C; pointer-events: none; }
-    .muted b { font-weight: 500; color: #CFC7BA; }
+    input::-webkit-slider-thumb {
+      appearance: none; width: 16px; height: 16px; margin-top: -5px; border: 1px solid var(--border-strong); border-radius: 50%;
+      background: linear-gradient(#ECE6DC, #CFC7BA); box-shadow: 0 1px 1px rgba(0,0,0,.4);
+    }
+
     .top {
       position: absolute; top: 24px; left: 50%; transform: translateX(-50%); max-width: min(560px, 80vw);
       display: flex; flex-direction: column; align-items: center; gap: 8px;
     }
-    .line { display: flex; align-items: center; gap: 12px; padding: 8px 14px; font-size: 14px; }
-    .action { padding: 4px 11px; border-radius: 7px; background: #2360DA; color: #fff; white-space: nowrap; }
-    .action:hover { background: #1F58CB; }
-    .toast { pointer-events: none; transition: opacity .25s; }
+    .line { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 14px; font-size: 14px; }
+    .top button { pointer-events: auto; }
+    .toast { padding-right: 14px; transition: opacity .25s; }
     .toast.out { opacity: 0; }
-    @media (prefers-reduced-motion: reduce) { *, .face { transition: none !important; } }
+
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
   `;
 
   const ICONS = {
-    mic: ['M10 3a2.5 2.5 0 0 0-2.5 2.5v4a2.5 2.5 0 0 0 5 0v-4A2.5 2.5 0 0 0 10 3Z', 'M4.5 9.5a5.5 5.5 0 0 0 11 0', 'M10 15v2.5'],
-    micOff: ['M12.5 8V5.5a2.5 2.5 0 0 0-4.9-.7', 'M7.5 8v1.5a2.5 2.5 0 0 0 3.7 2.2', 'M4.5 9.5a5.5 5.5 0 0 0 8.6 4.5', 'M10 15v2.5', 'M3 3l14 14'],
-    camera: ['M3 6.5A1.5 1.5 0 0 1 4.5 5h6A1.5 1.5 0 0 1 12 6.500v7a1.5 1.5 0 0 1-1.5 1.500h-6A1.5 1.5 0 0 1 3 13.500Z', 'M12 9l5-2.500v7L12 11'],
-    cameraOff: ['M8 5h2.500A1.5 1.5 0 0 1 12 6.500V9l5-2.500v7', 'M12 13.500a1.5 1.5 0 0 1-1.5 1.500h-6A1.5 1.5 0 0 1 3 13.500v-7A1.5 1.5 0 0 1 4 5.100', 'M3 3l14 14'],
-    faces: ['M10 10.500a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z', 'M4.5 16.500a5.5 5.5 0 0 1 11 0'],
-    room: ['M4 9l6-5 6 5v7H4Z', 'M8.5 16v-4h3v4'],
-    leave: ['M8 4H4.500v12H8', 'M9 10h7.5', 'M13.5 7l3 3-3 3'],
+    mic: 'M8 1.5a2.25 2.25 0 0 0-2.25 2.25v4a2.25 2.25 0 0 0 4.5 0v-4A2.25 2.25 0 0 0 8 1.5zM3.25 7.5a4.75 4.75 0 0 0 9.5 0M8 12.25v2.25',
+    micOff: 'M10.25 6V3.75a2.25 2.25 0 0 0-4.3-.95M5.75 5.75v2a2.25 2.25 0 0 0 3.4 1.95M3.25 7.5a4.75 4.75 0 0 0 7.5 3.9M12.75 7.5a4.7 4.7 0 0 1-.3 1.7M8 12.25v2.25M2 2l12 12',
+    camera: 'M2.75 4h6.5a1.25 1.25 0 0 1 1.25 1.25v5.5A1.25 1.25 0 0 1 9.25 12h-6.5a1.25 1.25 0 0 1-1.25-1.25v-5.5A1.25 1.25 0 0 1 2.75 4zM10.5 7l4-2.25v6.5l-4-2.25',
+    cameraOff: 'M6 4h3.25a1.25 1.25 0 0 1 1.25 1.25V7l4-2.25v6.5M10.5 10.75A1.25 1.25 0 0 1 9.25 12h-6.5a1.25 1.25 0 0 1-1.25-1.25v-5.5A1.25 1.25 0 0 1 2.75 4M2 2l12 12',
+    sound: 'M7.5 3 4.5 5.5H2v5h2.5L7.5 13zM10.25 6a2.8 2.8 0 0 1 0 4M12.25 4a5.6 5.6 0 0 1 0 8',
+    eye: 'M2 8s2.2-4 6-4 6 4 6 4-2.2 4-6 4-6-4-6-4zM6.5 8a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0',
+    eyeOff: 'M2 8s2.2-4 6-4 6 4 6 4-2.2 4-6 4-6-4-6-4zM2.5 13.5l11-11',
   };
 
   function el(tag, props = {}, ...children) {
@@ -87,17 +118,41 @@ globalThis.BackrowOverlay ??= (() => {
     e.append(...children);
     return e;
   }
-  function icon(name) {
+  const status = (props, ...children) => {
+    const e = el('div', { ...props, hidden: true }, ...children);
+    e.setAttribute('role', 'status');
+    return e;
+  };
+
+  // A button that's only an icon. say() sets that and its name; the key that
+  // does the same is in the tooltip.
+  function iconButton(key, onclick) {
     const ns = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(ns, 'svg');
-    svg.setAttribute('viewBox', '0 0 20 20');
+    const path = svg.appendChild(document.createElementNS(ns, 'path'));
+    svg.setAttribute('viewBox', '0 0 16 16');
     svg.setAttribute('aria-hidden', 'true');
-    for (const d of ICONS[name]) {
-      const p = document.createElementNS(ns, 'path');
-      p.setAttribute('d', d);
-      svg.append(p);
-    }
-    return svg;
+    // Afterwards the keyboard belongs to the player again.
+    const b = el('button', { type: 'button', onclick: () => { onclick(); b.blur(); } }, svg);
+    b.say = (icon, name) => {
+      path.setAttribute('d', ICONS[icon]);
+      b.title = key ? `${name} (${key})` : name;
+      b.setAttribute('aria-label', name);
+    };
+    return b;
+  }
+
+  function slider(onchange) {
+    const fill = () => input.style.setProperty('--at', `${input.value * 100}%`);
+    const input = el('input', {
+      type: 'range', min: 0, max: 1, step: 0.01,
+      oninput: () => { fill(); onchange(Number(input.value)); },
+      onpointerdown: () => {
+        window.addEventListener('pointerup', () => setTimeout(() => input.blur()), { once: true, capture: true });
+      },
+    });
+    input.move = (v) => { if (!input.matches(':focus')) { input.value = v; fill(); } };
+    return input;
   }
 
   function create({ send, play }) {
@@ -113,56 +168,35 @@ globalThis.BackrowOverlay ??= (() => {
 
     // ---- Pieces ----
 
-    const iconButton = (onclick) => {
-      const b = el('button', { className: 'icon', type: 'button', onclick: () => { onclick(); b.blur(); } });
-      return b;
-    };
-    const mic = iconButton(() => send({ t: 'mic' }));
-    mic.classList.add('mic');
-    const camera = iconButton(() => send({ t: 'camera' }));
-    const facesToggle = iconButton(() => send({ t: 'set', faces: !view.settings.faces }));
-    const roomButton = iconButton(() => send({ t: 'show-room' }));
-    const leave = iconButton(() => send({ t: 'left' }));
-    const face = (b, name, label, pressed) => {
-      if (b.dataset.icon !== name) { b.dataset.icon = name; b.replaceChildren(icon(name)); }
-      b.title = label;
-      b.setAttribute('aria-label', label);
-      if (pressed !== undefined) b.setAttribute('aria-pressed', pressed);
-    };
-    face(roomButton, 'room', 'Go to the room');
-    face(leave, 'leave', 'Leave the movie');
-
-    const slider = (key) => el('input', {
-      type: 'range', min: 0, max: 1, step: 0.01,
-      oninput: (e) => send({ t: 'set', [key]: Number(e.target.value) }),
-      // After the mouse lets go, the keyboard belongs to the player again.
-      onpointerdown: (e) => {
-        const s = e.target;
-        window.addEventListener('pointerup', () => setTimeout(() => s.blur()), { once: true, capture: true });
-      },
-    });
-    const friends = slider('friends');
-    const movie = slider('movie');
+    const mic = iconButton('V', () => send({ t: 'mic' }));
+    const camera = iconButton('Shift+V', () => send({ t: 'camera' }));
+    const sound = iconButton('', () => openVolumes(volumes.hidden));
+    const facesToggle = iconButton('', () => send({ t: 'set', faces: !view.settings.faces }));
+    const friends = slider((v) => send({ t: 'set', friends: v }));
+    const movie = slider((v) => send({ t: 'set', movie: v }));
 
     const facesBox = el('div', { className: 'faces' });
-    const dock = el('div', { className: 'dock pill' },
-      el('div', { className: 'buttons' }, mic, camera, facesToggle, roomButton, leave),
-      el('label', {}, 'Friends', friends),
-      el('label', {}, 'Movie', movie));
-    const muted = el('div', { className: 'muted pill', hidden: true });
-    const side = el('div', { className: 'side' }, facesBox, dock, muted);
+    const volumes = el('div', { id: 'volumes', className: 'volumes' }, el('label', {}, 'Friends', friends), el('label', {}, 'Movie', movie));
+    const tools = el('div', { className: 'tools' }, volumes, el('div', { className: 'group' }, mic, camera, sound, facesToggle));
+    const muted = el('div', { className: 'muted box', hidden: true });
+    const side = el('div', { className: 'side' }, facesBox, tools, muted);
 
-    const hold = el('div', { className: 'line pill', hidden: true });
-    hold.setAttribute('role', 'status');
+    function openVolumes(open) {
+      volumes.hidden = !open;
+      sound.setAttribute('aria-expanded', open);
+    }
+    sound.say('sound', 'Sound');
+    sound.setAttribute('aria-controls', volumes.id);
+    openVolumes(false);
+
     const holdText = el('span');
-    hold.append(holdText, el('button', { className: 'action', type: 'button', textContent: 'Keep playing', onclick: () => send({ t: 'keep' }) }));
-    const click = el('div', { className: 'line pill', hidden: true }, 'Your video hasn’t started',
-      el('button', { className: 'action', type: 'button', textContent: 'Start watching', onclick: play }));
-    const toastEl = el('div', { className: 'line pill toast', hidden: true });
-    toastEl.setAttribute('role', 'status');
-    const top = el('div', { className: 'top' }, hold, click, toastEl);
+    const hold = status({ className: 'line box' }, holdText,
+      el('button', { type: 'button', textContent: 'Keep playing', onclick: () => send({ t: 'keep' }) }));
+    const click = el('div', { className: 'line box', hidden: true }, 'Your video hasn’t started',
+      el('button', { className: 'primary', type: 'button', textContent: 'Start watching', onclick: play }));
+    const toast = status({ className: 'line box toast' });
 
-    root.append(side, top);
+    root.append(side, el('div', { className: 'top' }, hold, click, toast));
 
     // Clicks and keys on Backrow's controls shouldn't also pause the movie.
     for (const type of ['click', 'dblclick', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'keydown', 'keyup', 'keypress', 'wheel']) {
@@ -184,7 +218,7 @@ globalThis.BackrowOverlay ??= (() => {
         if (host.matches(':popover-open')) host.hidePopover();
         host.showPopover();
       } catch { /* the page is on its way out */ }
-      for (const f of tiles.values()) f.video.play?.().catch(() => {});
+      for (const f of bubbles.values()) f.video.play().catch(() => {});
     }
     document.addEventListener('fullscreenchange', raise);
 
@@ -199,46 +233,56 @@ globalThis.BackrowOverlay ??= (() => {
     }
     function moved() {
       wake();
-      side.classList.remove('idle');
+      side.classList.add('awake');
       clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => side.classList.add('idle'), 3000);
+      idleTimer = setTimeout(rest, IDLE);
     }
-    window.addEventListener('pointermove', moved, true);
+    // The controls go, unless they're in use. Taking the keyboard away from a
+    // slider would hand its next arrow key to the player, and move everyone.
+    function rest() {
+      if (tools.matches(':hover, :active, :focus-within')) return moved();
+      side.classList.remove('awake');
+      openVolumes(false);
+    }
+    for (const type of ['pointermove', 'keydown']) window.addEventListener(type, moved, true);
 
     // ---- Faces ----
 
-    const tiles = new Map(); // member id -> { box, video, initials, name }
+    const bubbles = new Map(); // member id -> { box, video, initials }
     const streams = new Map(); // member id -> MediaStream
 
-    function tile(m) {
-      let t = tiles.get(m.id);
-      if (!t) {
-        const video = el('video', { muted: true, autoplay: true, playsInline: true });
-        video.onplaying = () => video.classList.add('live');
-        const initials = el('span');
-        const name = el('div', { className: 'name' });
-        t = { video, initials, name, box: el('div', { className: 'face' }, el('div', { className: 'round' }, initials, video), name) };
-        tiles.set(m.id, t);
+    function addBubble(id) {
+      const video = el('video', { muted: true, autoplay: true, playsInline: true });
+      video.onplaying = () => video.classList.add('live');
+      const initials = el('span');
+      const b = { video, initials, box: el('div', { className: 'face' }, initials, video) };
+      b.box.setAttribute('role', 'img');
+      bubbles.set(id, b);
+      return b;
+    }
+
+    function drawFace({ id, name }) {
+      const b = bubbles.get(id) ?? addBubble(id);
+      const stream = streams.get(id) ?? null;
+      if (b.video.srcObject !== stream) {
+        b.video.classList.remove('live'); // initials until there's a picture
+        b.video.srcObject = stream;
+        if (stream) b.video.play().catch(() => {});
       }
-      const s = streams.get(m.id) ?? null;
-      if (t.video.srcObject !== s) {
-        t.video.classList.remove('live'); // initials until there's a picture
-        t.video.srcObject = s;
-        if (s) t.video.play().catch(() => {});
-      }
-      t.initials.textContent = m.name.split(' ').map((w) => [...w][0]).slice(0, 2).join('').toUpperCase();
-      t.name.textContent = m.id === view.you ? 'You' : m.name;
-      t.box.classList.toggle('me', m.id === view.you);
-      t.box.classList.toggle('speaking', speaking.includes(m.id));
-      return t.box;
+      b.initials.textContent = name.split(' ').map((w) => [...w][0]).slice(0, 2).join('').toUpperCase();
+      b.box.setAttribute('aria-label', id === view.you ? 'You' : name);
+      b.box.classList.toggle('me', id === view.you);
+      b.box.classList.toggle('speaking', speaking.includes(id));
+      return b.box;
     }
 
     function drawFaces() {
       if (!view) return;
-      const shown = view.settings.faces ? view.members.filter((m) => m.camera) : [];
-      for (const id of tiles.keys()) if (!shown.some((m) => m.id === id)) tiles.delete(id);
+      const shown = view.members.filter((m) => m.camera);
+      for (const id of bubbles.keys()) if (!shown.some((m) => m.id === id)) bubbles.delete(id);
+      facesBox.classList.toggle('off', !view.settings.faces);
       facesBox.style.setProperty('--n', Math.max(1, shown.length));
-      const boxes = shown.map(tile);
+      const boxes = shown.map(drawFace);
       // Moving a video in the page stops it, so only touch what changed.
       if (boxes.length !== facesBox.children.length || boxes.some((b, i) => b !== facesBox.children[i])) facesBox.replaceChildren(...boxes);
     }
@@ -285,17 +329,13 @@ globalThis.BackrowOverlay ??= (() => {
         const wasBig = side.classList.contains('big');
         side.classList.toggle('big', !!v.media && !v.playing);
         if (wasBig && v.playing) wake();
-        face(mic, v.muted ? 'micOff' : 'mic', v.muted ? 'Unmute (V)' : 'Mute (V)', !v.muted);
-        face(camera, v.camera ? 'camera' : 'cameraOff', v.camera ? 'Turn camera off (Shift+V)' : 'Turn camera on (Shift+V)', v.camera);
-        face(facesToggle, 'faces', v.settings.faces ? 'Hide faces' : 'Show faces', v.settings.faces);
-        if (root.activeElement !== friends) friends.value = v.settings.friends;
-        if (root.activeElement !== movie) movie.value = v.settings.movie ?? 1;
+        mic.say(v.muted ? 'micOff' : 'mic', v.muted ? 'Unmute' : 'Mute');
+        camera.say(v.camera ? 'camera' : 'cameraOff', v.camera ? 'Turn camera off' : 'Turn camera on');
+        facesToggle.say(v.settings.faces ? 'eyeOff' : 'eye', v.settings.faces ? 'Hide faces' : 'Show faces');
+        friends.move(v.settings.friends);
+        movie.move(v.settings.movie ?? 1);
         muted.hidden = !v.muted;
-        if (v.hasMic) {
-          muted.replaceChildren('You’re muted ', el('b', { textContent: '· V to talk' }));
-        } else {
-          muted.textContent = 'You’re muted: no microphone';
-        }
+        muted.replaceChildren('You’re muted', el('span', { textContent: v.hasMic ? ' · V to talk' : ': no microphone' }));
         hold.hidden = !v.holdText;
         if (holdText.textContent !== v.holdText) holdText.textContent = v.holdText;
         drawFaces();
@@ -303,28 +343,29 @@ globalThis.BackrowOverlay ??= (() => {
 
       voice(ids) {
         speaking = ids;
-        for (const [id, t] of tiles) t.box.classList.toggle('speaking', ids.includes(id));
+        for (const [id, b] of bubbles) b.box.classList.toggle('speaking', ids.includes(id));
         wake();
       },
 
       faces,
+      wake: moved,
       blocked(on) { click.hidden = !on; },
 
       toast(text) {
-        toastEl.textContent = text;
-        toastEl.hidden = false;
-        toastEl.classList.remove('out');
+        toast.textContent = text;
+        toast.hidden = false;
+        toast.classList.remove('out');
         clearTimeout(toastTimer);
         toastTimer = setTimeout(() => {
-          toastEl.classList.add('out');
-          toastTimer = setTimeout(() => { toastEl.hidden = true; }, 300);
+          toast.classList.add('out');
+          toastTimer = setTimeout(() => { toast.hidden = true; }, 300);
         }, 3000);
       },
 
       remove() {
         pc?.close();
         document.removeEventListener('fullscreenchange', raise);
-        window.removeEventListener('pointermove', moved, true);
+        for (const type of ['pointermove', 'keydown']) window.removeEventListener(type, moved, true);
         host.remove();
       },
     };

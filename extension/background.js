@@ -14,7 +14,7 @@ let movie = null; // port to the movie tab
 // that lives in session storage:
 //   movieTab  the one tab Backrow acts in
 //   sent      the title that tab was last sent to
-//   candidate a tab where the toolbar button was pressed, reused by "I'm in"
+//   candidate a tab where the toolbar button was pressed, used when the movie opens
 //   pending   a link waiting for the room to open
 const session = {
   get: () => api.storage.session.get(['movieTab', 'sent', 'candidate', 'pending']),
@@ -24,10 +24,35 @@ const session = {
 const post = (port, m) => { try { port?.postMessage(m); } catch { /* its tab just went away */ } };
 const isRoom = (url) => { try { return new URL(url).origin === ROOM; } catch { return false; } };
 const getTab = async (id) => { try { return id ? await api.tabs.get(id) : null; } catch { return null; } };
+const tabOf = (port) => getTab(port?.sender.tab.id); // as it is now: it may have moved to another window
 
-async function show(tab) {
+async function bringForward(tab) {
   await api.tabs.update(tab.id, { active: true });
   await api.windows?.update(tab.windowId, { focused: true });
+}
+
+// Whether a tab can really be seen, once the browser has had a moment to get
+// there. A page we can't ask gets the benefit of the doubt.
+async function inSight(tab) {
+  const ask = { target: { tabId: tab.id }, func: () => document.visibilityState, injectImmediately: true };
+  for (let i = 0; i < 10; i++) {
+    const [answer] = await api.scripting.executeScript(ask).catch(() => []);
+    if (answer?.result !== 'hidden') return true;
+    await new Promise((ok) => setTimeout(ok, 100));
+  }
+  return false;
+}
+
+// Goes from the tab the person is on to another, and says whether that worked.
+// Dia can believe a tab is in front when it isn't, and then does nothing, so
+// that's put right by first telling it which tab really is.
+async function show(tab, from) {
+  await bringForward(tab);
+  if (await inSight(tab)) return true;
+  if (!from || from.id === tab.id) return false;
+  await bringForward(from);
+  await bringForward(tab);
+  return inSight(tab);
 }
 
 api.runtime.onConnect.addListener((port) => {
@@ -46,14 +71,16 @@ function roomPort(port) {
       rooms.delete(port);
       rooms.set(port, !!m.in); // the newest goes last
       if (m.in) {
-        if (room && room !== port) post(room, { t: 'left' });
+        if (room && room !== port) post(room, { t: 'elsewhere' });
         room = port;
       } else if (room === port) {
         room = null;
       }
       api.storage.local.set({ roomUrl: port.sender.url });
       const { movieTab, pending } = await session.get();
-      post(port, { t: 'ext', movie: room === port && !!(await getTab(movieTab)), was: m.watching });
+      const movieIn = await getTab(movieTab);
+      const leads = room === port; // asked last: another tab may have taken over meanwhile
+      post(port, { t: 'ext', leads, movie: leads && !!movieIn, was: m.watching });
       if (pending) {
         await session.set({ pending: null });
         post(port, { t: 'put', ...pending });
@@ -62,7 +89,12 @@ function roomPort(port) {
       return;
     }
     if (port !== room) return;
-    if (m.t === 'open') open(m);
+    if (m.t === 'open') {
+      open(m).catch(() => {
+        post(room, { t: 'left' });
+        release();
+      });
+    } else if (m.t === 'front') show(await tabOf(port));
     else if (m.t === 'close') release();
     else post(movie, m);
   });
@@ -72,7 +104,7 @@ function roomPort(port) {
       room = [...rooms].filter(([, inside]) => inside).at(-1)?.[0] ?? null;
       if (room) { // another tab they had come in from
         const { movieTab } = await session.get();
-        post(room, { t: 'ext', movie: !!(await getTab(movieTab)) });
+        post(room, { t: 'ext', leads: true, movie: !!(await getTab(movieTab)) });
         post(movie, { t: 'room' });
         return;
       }
@@ -84,7 +116,7 @@ function roomPort(port) {
   });
 }
 
-// Stops leading the movie tab, but remembers it for the next "I'm in".
+// Stops leading the movie tab, but remembers it for the next time.
 async function letGo() {
   const { movieTab } = await session.get();
   if (!movieTab) return;
@@ -107,9 +139,6 @@ function moviePort(port) {
     if (m.t === 'ping' || !(await allowed)) return;
     if (m.t === 'go') {
       go(m);
-    } else if (m.t === 'show-room') {
-      const tab = await getTab(room?.sender.tab.id);
-      if (tab) show(tab);
     } else {
       post(room, m);
       if (m.t === 'left') release();
@@ -118,27 +147,46 @@ function moviePort(port) {
   port.onDisconnect.addListener(() => { if (movie === port) movie = null; });
 }
 
-// "I'm in": use the tab that already has the title, or the movie tab, or a new one.
+// Opens the movie: in the tab that already has the title, or the movie tab, or a new one.
 async function open(m) {
   if (!Media.valid(m)) return;
   const site = m.service === 'youtube' ? 'https://www.youtube.com/*' : 'https://www.netflix.com/*';
-  if (!(await api.permissions.contains({ origins: [site] }))) post(room, { t: 'no-access', service: m.service });
+  // Without leave the tab would be no use, and would cover the page that says why.
+  const { movieTab, sent, candidate } = await session.get();
+  if (!(await api.permissions.contains({ origins: [site] }))) {
+    post(room, { t: 'no-access', service: m.service });
+    if (candidate) { // they're there, waiting for it to open
+      await session.set({ candidate: null });
+      await show(await tabOf(room));
+    }
+    return;
+  }
 
-  const { movieTab, candidate } = await session.get();
   const fits = (t) => t?.url && Media.same(Media.parse(t.url), m) && Media.isPlayer(t.url);
   const old = await getTab(movieTab);
+  const here = await tabOf(room);
   const picked = await getTab(candidate);
   const ready = fits(old) ? old : fits(picked) ? picked : null;
   if (ready) {
     await session.set({ movieTab: ready.id, sent: Media.key(m), candidate: null });
-    await show(ready);
     await inject(ready.id).catch(() => {}); // if it's still loading, onUpdated does it
+    if (!(await show(ready, here))) await openAfresh(m, ready);
     return;
   }
-  const url = Media.url(m);
-  const tab = old ? await api.tabs.update(old.id, { url }) : await api.tabs.create({ url, active: true });
+  if (!old) return openAfresh(m);
+  // Halfway through signing in, on the way there. Starting over would lose what they've typed.
+  if (sent === Media.key(m) && old.url && Media.isSignIn(old.url)) return void await show(old, here);
+  await session.set({ sent: Media.key(m), candidate: null });
+  const tab = await api.tabs.update(old.id, { url: Media.url(m) }); // onUpdated puts the script in as the page loads
+  if (!(await show(tab, here))) await openAfresh(m, tab);
+}
+
+// Opens the movie in a new tab, in place of one that can't be brought forward.
+async function openAfresh(m, old) {
+  const tab = await api.tabs.create({ url: Media.url(m), active: true });
   await session.set({ movieTab: tab.id, sent: Media.key(m), candidate: null });
-  await show(tab); // onUpdated puts the script in as the page loads
+  await api.windows?.update(tab.windowId, { focused: true });
+  if (old) await api.tabs.remove(old.id);
 }
 
 // The room moved to another title: take the movie tab there.
@@ -184,18 +232,21 @@ api.tabs.onRemoved.addListener(async (tabId) => {
   await session.set({ movieTab: null, sent: null });
 });
 
-// The toolbar button: put this page's video on. Anywhere else, go to the room.
+// The toolbar button: put this page's video on. It opens right here, or in the
+// movie's tab if there is one. Anywhere else, that tab included, go to the room.
 api.action.onClicked.addListener(async (tab) => {
   const { movieTab } = await session.get();
-  const media = Media.parse(tab.url || '');
+  const media = tab.id !== movieTab && Media.parse(tab.url || '');
   if (media) await session.set({ candidate: tab.id });
   const put = media && { link: Media.url(media), title: pageTitle(tab.title) };
 
   const port = room ?? [...rooms.keys()].at(-1);
-  const roomTab = await getTab(port?.sender.tab.id);
+  const roomTab = await tabOf(port);
   if (roomTab) {
     if (put) post(port, { t: 'put', ...put });
-    if (tab.id !== movieTab) await show(roomTab);
+    const movieIn = await getTab(movieTab);
+    if (!put || port !== room) await show(roomTab, tab);
+    else if (movieIn) await show(movieIn, tab);
     return;
   }
   if (put) await session.set({ pending: put });

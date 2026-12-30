@@ -16,6 +16,9 @@ const (
 	// atEnd is how close to the end of a title counts as having finished it.
 	atEnd     = 5.0
 	maxPlaces = 500
+
+	longestName     = 24 // a person's
+	longestRoomName = 40
 )
 
 var (
@@ -53,6 +56,7 @@ func (m *Member) holds() bool {
 // Room holds the rules of the room. It does no I/O and no locking: Hub calls
 // it with its mutex held and passes in the time.
 type Room struct {
+	name    string // empty until someone gives it one
 	members []*Member
 	media   *Media
 	places  map[string]Place
@@ -61,13 +65,24 @@ type Room struct {
 	running bool    // playing, and nobody is holding it
 	pos     float64 // seconds into the title at the moment `at`
 	at      time.Time
-	over    bool // the title ran out here, so Play starts it again
+	over    bool  // the title ran out here, so Play starts it again
+	putAt   int64 // server clock, ms: when someone last put a title on; 0 until then
+	last    *Act  // why the movie is as it is; nil if that was nobody's doing
+}
+
+// Act is something a person did to the movie.
+type Act struct {
+	By   string  `json:"by"`
+	Name string  `json:"name"`
+	What string  `json:"what"`
+	At   float64 `json:"at"`
 }
 
 // Place is where the group stopped in a title.
 type Place struct {
 	Position float64   `json:"position"`
 	Title    string    `json:"title,omitempty"`
+	Named    bool      `json:"named,omitempty"` // as in Media
 	Duration float64   `json:"duration,omitempty"`
 	Seen     time.Time `json:"seen"`
 }
@@ -136,7 +151,7 @@ func (r *Room) keepPlace(now time.Time) {
 	if d := r.media.Duration; d > 0 && p > d-atEnd {
 		p = 0 // finished: next time starts from the beginning
 	}
-	r.places[r.media.key()] = Place{p, r.media.Title, r.media.Duration, now}
+	r.places[r.media.key()] = Place{p, r.media.Title, r.media.Named, r.media.Duration, now}
 	for len(r.places) > maxPlaces {
 		oldest := ""
 		for k, v := range r.places {
@@ -148,16 +163,19 @@ func (r *Room) keepPlace(now time.Time) {
 	}
 }
 
-func cleanName(s string) string {
+func cleanName(s string, longest int) string {
 	s = strings.Join(strings.Fields(s), " ")
-	if r := []rune(s); len(r) > 24 {
-		s = strings.TrimSpace(string(r[:24]))
+	if r := []rune(s); len(r) > longest {
+		s = strings.TrimSpace(string(r[:longest]))
 	}
 	return s
 }
 
+// rename gives the room a name, or takes it away.
+func (r *Room) rename(name string) { r.name = cleanName(name, longestRoomName) }
+
 func (r *Room) enter(id, token, name string) (*Member, error) {
-	if name = cleanName(name); name == "" {
+	if name = cleanName(name, longestName); name == "" {
 		return nil, errors.New("a name is needed")
 	}
 	if len(r.members) >= maxPeople {
@@ -201,9 +219,12 @@ func (r *Room) watch(m *Member, on bool, now time.Time) {
 	}
 	m.block, m.ignored = blockNone, false
 	m.late = on && r.playing
+	if on && !r.playing {
+		m.block = blockLoading // until their player says otherwise
+	}
 	m.Watching = on
-	if !on && r.watchers() == 0 {
-		r.playing = false
+	if !on && r.watchers() == 0 && r.playing {
+		r.playing, r.last = false, nil
 	}
 	r.update(now)
 }
@@ -237,10 +258,10 @@ func (r *Room) status(m *Member, id, block string, landed bool, duration float64
 // their own player has it.
 func (r *Room) change(to Media, by *Member, playing bool, now time.Time) {
 	r.keepPlace(now)
-	r.playing, r.running = false, false
+	r.playing, r.running, r.last = false, false, nil
 	place := r.places[to.key()]
-	if to.Title == "" {
-		to.Title = place.Title
+	if to.Title == "" || place.Named {
+		to.Title, to.Named = place.Title, place.Named
 	}
 	to.Duration = place.Duration
 	r.media = &to
@@ -261,6 +282,7 @@ func (r *Room) put(to Media, now time.Time) bool {
 		return false
 	}
 	r.change(to, nil, false, now)
+	r.putAt = now.UnixMilli()
 	return true
 }
 
@@ -272,10 +294,17 @@ func (r *Room) moved(m *Member, from string, to Media, resolved bool, now time.T
 	if r.media == nil || r.media.ID != from || r.media.same(to) || !m.Watching {
 		return false
 	}
-	if resolved && to.Title == "" {
-		to.Title = r.media.Title
+	last := r.last
+	if resolved {
+		to.Picture = r.media.Picture
+		if to.Title == "" {
+			to.Title = r.media.Title
+		}
 	}
 	r.change(to, m, r.playing || !resolved, now)
+	if resolved {
+		r.last = last // whoever put the show on still did
+	}
 	return true
 }
 
@@ -318,7 +347,7 @@ func (r *Room) ended(id string, now time.Time) bool {
 		return false
 	}
 	r.pause(now)
-	r.over = true
+	r.over, r.last = true, nil
 	return true
 }
 
@@ -333,12 +362,31 @@ func (r *Room) keepPlaying(now time.Time) bool {
 	return any
 }
 
+// setTitle is what the player calls the title that's on. It knows best: it has
+// the episode, where the service may only name the show.
 func (r *Room) setTitle(id, title string) bool {
-	if r.media == nil || r.media.ID != id || title == "" || r.media.Title == title {
+	if r.media == nil || r.media.ID != id || title == "" {
 		return false
 	}
-	r.media.Title = title
-	return true
+	was := *r.media
+	r.media.Title, r.media.Named = title, true
+	return *r.media != was
+}
+
+// describe fills in what the service says about the title that's on. Its name
+// for it beats one read off a browser tab, which may be the page's: "Home".
+func (r *Room) describe(id string, about About) bool {
+	if r.media == nil || r.media.ID != id {
+		return false
+	}
+	was := *r.media
+	if about.Title != "" && !r.media.Named {
+		r.media.Title = about.Title
+	}
+	if about.Picture != "" {
+		r.media.Picture = about.Picture
+	}
+	return *r.media != was
 }
 
 // ---- What everyone is told ----
@@ -360,6 +408,7 @@ type holdView struct {
 
 type stateView struct {
 	T        string       `json:"t"`
+	Name     string       `json:"name"`
 	Media    *Media       `json:"media"`
 	Playing  bool         `json:"playing"`
 	Running  bool         `json:"running"`
@@ -368,14 +417,16 @@ type stateView struct {
 	Now      int64        `json:"now"` // server clock, ms: when this was sent
 	Holds    []holdView   `json:"holds"`
 	Members  []memberView `json:"members"`
-	Full     bool         `json:"full"`
+	Space    int          `json:"space"` // how many more can come in
+	Last     *Act         `json:"last"`
+	PutAt    int64        `json:"putAt"`
 }
 
 func (r *Room) view(now time.Time) stateView {
 	v := stateView{
-		T: "state", Playing: r.playing, Running: r.running, Position: r.pos,
+		T: "state", Name: r.name, Playing: r.playing, Running: r.running, Position: r.pos,
 		At: r.at.UnixMilli(), Now: now.UnixMilli(),
-		Holds: []holdView{}, Members: []memberView{}, Full: len(r.members) >= maxPeople,
+		Holds: []holdView{}, Members: []memberView{}, Space: maxPeople - len(r.members), Last: r.last, PutAt: r.putAt,
 	}
 	if r.media != nil {
 		m := *r.media

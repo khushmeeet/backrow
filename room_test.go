@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
 )
@@ -104,7 +105,7 @@ func TestSixPeopleAtMost(t *testing.T) {
 	if _, err := c.enter("x", "x", "Seventh"); err != errFull {
 		t.Fatalf("err = %v, want full", err)
 	}
-	if !c.view(c.now).Full {
+	if c.view(c.now).Space != 0 {
 		t.Fatal("the room doesn't say it's full")
 	}
 }
@@ -172,9 +173,10 @@ func TestJoiningAPausedMovieIsNotLate(t *testing.T) {
 	c.watcher("Ana")
 	sam := c.join("Sam")
 	c.watch(sam, true, c.now)
-	c.status(sam, film.ID, blockBuffering, false, 0, c.now)
 	c.play(c.now)
-	c.isRunning(false) // it waits for Sam to load
+	c.isRunning(false) // it waits for Sam, whose player hasn't said a thing yet
+	c.status(sam, film.ID, blockBuffering, false, 0, c.now)
+	c.isRunning(false)
 	c.status(sam, film.ID, blockNone, true, 0, c.now)
 	c.isRunning(true)
 }
@@ -280,7 +282,7 @@ func TestChoosingAnotherTitleInThePlayerPlaysIt(t *testing.T) {
 
 func TestLateNewsAboutTheLastTitleChangesNothing(t *testing.T) {
 	c := newClock(t)
-	if c.setTitle(film.ID, "Too early") {
+	if c.setTitle(film.ID, "Too early") || c.describe(film.ID, About{Title: "Too early"}) {
 		t.Fatal("named a title with nothing on")
 	}
 	c.put(clip, c.now)
@@ -303,16 +305,97 @@ func TestLateNewsAboutTheLastTitleChangesNothing(t *testing.T) {
 	}
 }
 
+func TestWhoDidItIsForgottenOnceItWasNobody(t *testing.T) {
+	for what, happens := range map[string]func(*clock, *Member){
+		"the last watcher left": func(c *clock, m *Member) { c.watch(m, false, c.now) },
+		"another title came on": func(c *clock, _ *Member) { c.put(clip, c.now) },
+		"it ran out":            func(c *clock, _ *Member) { c.ended(film.ID, c.now) },
+	} {
+		c := newClock(t)
+		c.put(film, c.now)
+		ana := c.watcher("Ana")
+		c.play(c.now)
+		c.last = &Act{Name: "Ana", What: "play"}
+		happens(c, ana)
+		if v := c.view(c.now); v.Last != nil || v.Playing {
+			t.Errorf("after %s: playing %v, last %+v", what, v.Playing, v.Last)
+		}
+	}
+}
+
+func TestThePlayerKnowsBestWhatATitleIsCalled(t *testing.T) {
+	c := newClock(t)
+	c.put(film, c.now)
+	if !c.describe(film.ID, About{"A Show", "https://1.nflxso.net/a.jpg"}) || c.media.Title != "A Show" {
+		t.Fatalf("looked up, and it's %+v", c.media)
+	}
+	if !c.setTitle(film.ID, "A Show · E3") {
+		t.Fatal("the player couldn't say which episode")
+	}
+	// Netflix answers for an episode with its show.
+	if c.describe(film.ID, About{"A Show", "https://1.nflxso.net/a.jpg"}) || c.media.Title != "A Show · E3" {
+		t.Fatalf("looked up again, and it's called %q", c.media.Title)
+	}
+	// Nor when the episode is put on another day, whatever the browser tab says.
+	c.put(clip, c.now)
+	c.put(Media{Service: "netflix", ID: film.ID, Title: "Home"}, c.now)
+	if c.describe(film.ID, About{Title: "A Show"}) || c.media.Title != "A Show · E3" {
+		t.Fatalf("put on again, and it's called %q", c.media.Title)
+	}
+	// A browser tab's name is only a stopgap.
+	c.put(Media{Service: "netflix", ID: film2.ID, Title: "Home"}, c.now)
+	if !c.describe(film2.ID, About{Title: "A Film"}) || c.media.Title != "A Film" {
+		t.Fatalf("looked up, and it's still called %q", c.media.Title)
+	}
+}
+
+func TestOnlyPuttingATitleOnInvitesPeople(t *testing.T) {
+	c := newClock(t)
+	if v := c.view(c.now); v.PutAt != 0 {
+		t.Fatalf("with nothing on: %d", v.PutAt)
+	}
+	c.put(film, c.now)
+	put := c.view(c.now).PutAt
+	if put != c.now.UnixMilli() {
+		t.Fatalf("put on at %d, want %d", put, c.now.UnixMilli())
+	}
+	ana := c.watcher("Ana")
+	c.wait(5)
+	c.moved(ana, film.ID, film2, true, c.now)  // Netflix finds the episode
+	c.moved(ana, film2.ID, film, false, c.now) // the next one starts
+	if got := c.view(c.now).PutAt; got != put {
+		t.Fatalf("moving on counts as putting it on: %d, want %d", got, put)
+	}
+}
+
+func TestTheRoomsName(t *testing.T) {
+	c := newClock(t)
+	for in, want := range map[string]string{
+		"  Movie   crew ":       "Movie crew",
+		"":                      "",
+		strings.Repeat("é", 60): strings.Repeat("é", longestRoomName),
+	} {
+		c.rename(in)
+		if got := c.view(c.now).Name; got != want {
+			t.Errorf("%q became %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestNetflixSwappingAShowForAnEpisodeDoesNotPressPlay(t *testing.T) {
 	c := newClock(t)
 	show := film
-	show.Title = "A Show"
+	show.Title, show.Picture = "A Show", "https://1.nflxso.net/a.jpg"
 	c.put(show, c.now)
+	c.last = &Act{Name: "Sam", What: "put"}
 	ana := c.watcher("Ana")
 	c.moved(ana, film.ID, film2, true, c.now)
 	c.isRunning(false)
-	if c.media.ID != film2.ID || c.media.Title != "A Show" {
+	if c.media.ID != film2.ID || c.media.Title != "A Show" || c.media.Picture != show.Picture {
 		t.Fatalf("media = %+v", c.media)
+	}
+	if c.last == nil || c.last.Name != "Sam" {
+		t.Fatalf("Sam put it on, and the room says %+v", c.last)
 	}
 }
 

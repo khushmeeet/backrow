@@ -77,8 +77,11 @@ func run() error {
 		return err
 	}
 	relay := &Relay{KeyID: os.Getenv("TURN_KEY_ID"), Token: os.Getenv("TURN_KEY_API_TOKEN")}
-	hub := NewHub(store, relay.ICE, lookUpTitle)
+	hub := NewHub(store, relay.ICE, lookUp)
 	hub.Origin = room.Host
+	if m := hub.room.media; m != nil && m.Picture == "" {
+		hub.lookUp(*m) // it had no answer the last time
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -133,6 +136,7 @@ func routes(key string, room *url.URL, hub *Hub) http.Handler {
 	mux.HandleFunc("GET /r/{key}", keyed(page("room.html", http.StatusOK)))
 	mux.HandleFunc("GET /r/{key}/{$}", keyed(page("room.html", http.StatusOK)))
 	mux.HandleFunc("GET /r/{key}/ws", keyed(hub.Serve))
+	mux.HandleFunc("GET /r/{key}/picture/{id}", keyed(hub.Picture))
 	mux.HandleFunc("GET /r/{key}/{file}", keyed(func(w http.ResponseWriter, r *http.Request) {
 		browser, ok := strings.CutPrefix(strings.TrimSuffix(r.PathValue("file"), ".zip"), "backrow-")
 		files, err := extension(browser, room)

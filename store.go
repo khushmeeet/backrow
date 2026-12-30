@@ -14,8 +14,8 @@ import (
 	"time"
 )
 
-// Store is the small file: the room's key, what's on, and the group's place in
-// each title.
+// Store is the small file: the room's key and name, what's on, and the group's
+// place in each title.
 type Store struct {
 	path string
 
@@ -26,6 +26,7 @@ type Store struct {
 
 type saved struct {
 	Key    string           `json:"key"`
+	Name   string           `json:"name,omitempty"`
 	Media  *Media           `json:"media,omitempty"`
 	Places map[string]Place `json:"places"`
 }
@@ -58,10 +59,11 @@ func (s *Store) Key() string { return s.data.Key }
 // Room is the room as it was left: the last title on, paused where it stopped.
 func (s *Store) Room() *Room {
 	r := NewRoom()
+	r.name = s.data.Name
 	r.places = maps.Clone(s.data.Places)
 	if m := s.data.Media; m != nil {
 		if media, ok := validMedia(m.Service, m.ID); ok {
-			media.Title, media.Duration = m.Title, m.Duration
+			media.Title, media.Named, media.Duration, media.Picture = m.Title, m.Named, m.Duration, m.Picture
 			r.media = &media
 			r.pos = r.places[media.key()].Position
 		}
@@ -75,6 +77,7 @@ func (s *Store) Dirty(r *Room, now time.Time) {
 	r.keepPlace(now)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.data.Name = r.name
 	if r.media != nil {
 		m := *r.media
 		s.data.Media = &m

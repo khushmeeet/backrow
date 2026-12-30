@@ -4,119 +4,196 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Backrow</title>
-  <link rel="icon" href="/static/icon.png">
+  <link rel="icon" href="/static/icon.png" sizes="128x128">
+  <link rel="icon" href="/static/icon-small.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/bevel-0.7.0.css">
   <link rel="stylesheet" href="/static/room.css">
   <script type="module" src="/static/app.js"></script>
 </head>
 <body>
 
-  <main class="container door" id="lobby">
-    <h1>Backrow</h1>
+  <!-- Icons, drawn where they're used with <use href="#icon-…"> -->
+  <svg hidden>
+    <symbol id="icon-link" viewBox="0 0 16 16"><path d="M6.750 9.250a2.750 2.750 0 0 0 3.900 0l2.100-2.100a2.750 2.750 0 0 0-3.900-3.900l-.85.85M9.250 6.750a2.750 2.750 0 0 0-3.900 0l-2.100 2.100a2.750 2.750 0 0 0 3.900 3.900l.85-.85"/></symbol>
+    <symbol id="icon-mic" viewBox="0 0 16 16"><path d="M8 1.500a2.250 2.250 0 0 0-2.250 2.250v4a2.250 2.250 0 0 0 4.500 0v-4A2.250 2.250 0 0 0 8 1.500zM3.250 7.500a4.750 4.750 0 0 0 9.500 0M8 12.250v2.250"/></symbol>
+    <symbol id="icon-mic-off" viewBox="0 0 16 16"><path d="M8 1.500a2.250 2.250 0 0 0-2.250 2.250v4a2.250 2.250 0 0 0 4.500 0v-4A2.250 2.250 0 0 0 8 1.500zM3.250 7.500a4.750 4.750 0 0 0 9.500 0M8 12.250v2.250M2.500 13.500l11-11"/></symbol>
+    <symbol id="icon-camera" viewBox="0 0 16 16"><path d="M2.750 4h6.500a1.250 1.250 0 0 1 1.250 1.250v5.500A1.250 1.250 0 0 1 9.250 12h-6.500a1.250 1.250 0 0 1-1.250-1.250v-5.500A1.250 1.250 0 0 1 2.750 4zM10.500 7l4-2.250v6.500l-4-2.250"/></symbol>
+    <symbol id="icon-camera-off" viewBox="0 0 16 16"><path d="M6 4h3.250a1.250 1.250 0 0 1 1.250 1.250V7l4-2.250v6.500M10.500 10.750A1.250 1.250 0 0 1 9.250 12h-6.500a1.250 1.250 0 0 1-1.250-1.250v-5.500A1.250 1.250 0 0 1 2.750 4M2 2l12 12"/></symbol>
+    <symbol id="icon-speaking" viewBox="0 0 16 16"><path d="M2.500 6.500v3M6.200 3.500v9M9.800 5v6M13.500 6.500v3"/></symbol>
+  </svg>
+
+  <!-- The front door: before you come in -->
+  <main class="container door" id="door">
+    <h1><img src="/static/icon.svg" alt="">Backrow</h1>
     <p id="who-is-here" role="status">Looking inside…</p>
+    <div class="well on-now" id="door-movie" hidden>
+      <img id="door-picture" alt="">
+      <div><strong id="door-title"></strong><span class="muted" id="door-status"></span></div>
+    </div>
+
     <form id="enter">
-      <div class="control-group">
-        <label for="name">Your name</label>
-        <input id="name" class="input-block" type="text" maxlength="24" autocomplete="nickname" required>
-      </div>
+      <label for="name">Your name</label>
+      <input id="name" type="text" maxlength="24" autocomplete="nickname" required>
+      <label class="checkbox"><input id="with-camera" type="checkbox"> Turn my camera on too</label>
       <button class="btn btn-primary btn-large" id="come-in" type="submit">Come in</button>
-      <p class="help-block">Your microphone turns on when you come in, so friends can hear you. Headphones keep the movie out of the call.</p>
+      <p class="help-block">Your microphone turns on and the movie opens in a new tab. Headphones keep the movie out of the call.</p>
     </form>
-    <div class="alert alert-error" id="lobby-error" role="alert" hidden></div>
+    <div class="alert alert-error" id="door-problem" role="alert" hidden></div>
+
+    <section class="about">
+      <h2>About this room</h2>
+      <dl class="details">
+        <dt id="door-name-label" hidden>Name</dt><dd id="door-name" hidden></dd>
+        <dt>People</dt><dd id="door-people"></dd>
+        <dt>Who can join</dt><dd>Anyone with this link</dd>
+      </dl>
+    </section>
   </main>
 
+  <!-- The room: after -->
   <div id="room" hidden>
     <header class="navbar">
       <div class="navbar-inner">
-        <div class="container">
-          <span class="brand">Backrow</span>
-          <span class="nav nav-end"><button type="button" id="leave-room">Leave the room</button></span>
+        <div class="container bar">
+          <span class="brand"><img src="/static/icon.svg" alt="">Backrow</span>
+          <nav class="nav">
+            <button type="button" id="copy-link"><svg class="icon" aria-hidden="true"><use href="#icon-link"/></svg><span aria-live="polite">Copy room link</span></button>
+          </nav>
+          <button class="btn btn-small" type="button" id="leave">Leave</button>
         </div>
       </div>
     </header>
 
-    <main class="container">
+    <main class="container room">
       <div class="alert" id="offline" role="status" hidden>Lost the connection to the room. The call and the movie carry on while it reconnects.</div>
       <div class="alert" id="no-mic" role="status" hidden><strong>Friends can’t hear you.</strong> <span id="no-mic-why"></span></div>
       <div class="alert alert-error" id="problem" role="alert" hidden></div>
 
-      <div class="layout">
-        <section aria-labelledby="on-title" class="on">
-          <p class="muted" id="on-service"></p>
-          <h1 id="on-title">Nothing on yet</h1>
-          <p id="on-status" role="status">Paste a link below, or press the Backrow button on a video’s page.</p>
+      <section aria-label="The movie">
+        <div class="well well-empty empty" id="nothing-on">
+          <h1>What are we watching?</h1>
+          <p>Paste a link and it opens for everyone here.</p>
+          <form id="put-first">
+            <div class="input-append put">
+              <input name="link" type="text" inputmode="url" aria-label="Netflix or YouTube link" placeholder="Netflix or YouTube link" autocomplete="off" spellcheck="false" aria-describedby="put-first-error">
+              <button class="btn btn-primary" type="submit">Put it on</button>
+            </div>
+            <p class="link-error" id="put-first-error" role="alert"></p>
+          </form>
+          <p>Or open it yourself and click Backrow in the toolbar.</p>
+        </div>
 
-          <div class="alert" id="hold" role="status" hidden>
+        <div id="on" hidden>
+          <img class="still" id="picture" alt="">
+          <div class="seek" id="seek-bar" hidden>
+            <span id="time-now">0:00</span>
+            <input class="slide" id="seek" type="range" min="0" max="1" step="1" value="0" aria-label="Position in the movie">
+            <span id="time-end">0:00</span>
+          </div>
+          <div class="now">
+            <div>
+              <div class="title"><img id="service" alt=""><h1 id="title"></h1></div>
+              <p class="muted" id="status" role="status"></p>
+            </div>
+            <div class="buttons">
+              <button class="btn btn-large" type="button" id="go">Go to the movie</button>
+              <button class="btn btn-large" type="button" id="play">Play</button>
+            </div>
+          </div>
+          <div class="alert hold" id="hold" role="status" hidden>
             <span id="hold-text"></span>
             <button class="btn btn-small" type="button" id="keep">Keep playing</button>
           </div>
+        </div>
 
-          <div class="scrub" id="scrub" hidden>
-            <span id="time-now">0:00</span>
-            <input id="seek" type="range" min="0" max="1" step="1" value="0" aria-label="Position in the title">
-            <span id="time-end">0:00</span>
+        <div class="well setup" id="setup" hidden>
+          <div id="setup-chrome" hidden>
+            <h2>Set up this browser</h2>
+            <p>The movie needs the Backrow extension. You do this once.</p>
+            <ol>
+              <li><a class="download" data-browser="chrome" href="">Download Backrow for Chrome</a> and unzip it. Keep the folder somewhere it won’t be deleted.</li>
+              <li>Open <code>chrome://extensions</code> and turn on <strong>Developer mode</strong>.</li>
+              <li>Press <strong>Load unpacked</strong> and choose the folder. This page notices by itself.</li>
+            </ol>
           </div>
-
-          <div class="btn-toolbar" id="on-actions" hidden>
-            <button class="btn btn-primary btn-large" type="button" id="im-in">I’m in</button>
-            <button class="btn btn-large" type="button" id="play">Play</button>
-            <button class="btn btn-large" type="button" id="leave-movie" hidden>Leave the movie</button>
+          <div id="setup-safari" hidden>
+            <h2>Set up Safari</h2>
+            <p>The movie needs the Backrow extension. For now Safari forgets it after 24 hours, or when you quit Safari.</p>
+            <ol>
+              <li><a class="download" data-browser="safari" href="">Download Backrow for Safari</a>.</li>
+              <li>In Safari’s settings, open <strong>Advanced</strong> and turn on <strong>Show features for web developers</strong>.</li>
+              <li>In the <strong>Developer</strong> settings, press <strong>Add Temporary Extension</strong> and choose the download.</li>
+              <li>Under <strong>Extensions</strong>, choose <strong>Always Allow</strong> for Netflix, YouTube and this site, then reload this page.</li>
+            </ol>
           </div>
-
-          <form id="put">
-            <label for="link">Put something on</label>
-            <div class="input-append">
-              <input id="link" class="input-block" type="text" inputmode="url" placeholder="Netflix or YouTube link" autocomplete="off" spellcheck="false" aria-describedby="link-error">
-              <button class="btn" type="submit">Put it on</button>
-            </div>
-            <p class="help-block" id="link-error" role="alert"></p>
-          </form>
-
-          <div class="well" id="setup" hidden>
-            <div id="setup-chrome" hidden>
-              <h2>Set up this browser</h2>
-              <p>The movie needs the Backrow extension. You do this once.</p>
-              <ol>
-                <li><a class="download" data-browser="chrome" href="">Download Backrow for Chrome</a> and unzip it. Keep the folder somewhere it won’t be deleted.</li>
-                <li>Open <code>chrome://extensions</code> and turn on <strong>Developer mode</strong>.</li>
-                <li>Press <strong>Load unpacked</strong> and choose the folder. This page notices by itself.</li>
-              </ol>
-            </div>
-            <div id="setup-safari" hidden>
-              <h2>Set up Safari</h2>
-              <p>The movie needs the Backrow extension. For now Safari forgets it after 24 hours, or when you quit Safari.</p>
-              <ol>
-                <li><a class="download" data-browser="safari" href="">Download Backrow for Safari</a>.</li>
-                <li>In Safari’s settings, open <strong>Advanced</strong> and turn on <strong>Show features for web developers</strong>.</li>
-                <li>In the <strong>Developer</strong> settings, press <strong>Add Temporary Extension</strong> and choose the download.</li>
-                <li>Under <strong>Extensions</strong>, choose <strong>Always Allow</strong> for Netflix, YouTube and this site, then reload this page.</li>
-              </ol>
-            </div>
-            <div id="setup-other" hidden>
-              <h2>You’re on the call</h2>
-              <p>This browser can’t follow the movie. To watch in step, open the same link in Chrome or Safari on a computer.</p>
-            </div>
+          <div id="setup-other" hidden>
+            <h2>You’re on the call</h2>
+            <p>This browser can’t follow the movie. To watch in step, open the same link in Chrome or Safari on a computer.</p>
           </div>
+        </div>
+
+        <form class="next" id="put-next" hidden>
+          <label for="next-link">Put something else on</label>
+          <div class="input-append put">
+            <input id="next-link" name="link" type="text" inputmode="url" placeholder="Netflix or YouTube link" autocomplete="off" spellcheck="false" aria-describedby="put-next-error">
+            <button class="btn" type="submit">Put it on</button>
+          </div>
+          <p class="link-error" id="put-next-error" role="alert"></p>
+        </form>
+      </section>
+
+      <aside aria-label="People and sound">
+        <h2>In the room</h2>
+        <ul class="people" id="people">
+          <li id="empty-seat" hidden><button class="cam empty-seat" type="button" id="send-link">Send the link</button></li>
+        </ul>
+        <div class="mine btn-group">
+          <button class="btn" type="button" id="mic" title="V"><svg class="icon" aria-hidden="true"><use href="#icon-mic"/></svg><span>Mute</span></button>
+          <button class="btn" type="button" id="camera" title="Shift+V"><svg class="icon" aria-hidden="true"><use href="#icon-camera"/></svg><span>Turn camera on</span></button>
+        </div>
+
+        <h2>Sound</h2>
+        <div class="sound">
+          <label for="friends-volume">Friends</label>
+          <input class="slide" id="friends-volume" type="range" min="0" max="1" step="0.01">
+          <label for="movie-volume">Movie</label>
+          <input class="slide" id="movie-volume" type="range" min="0" max="1" step="0.01">
+          <label class="checkbox"><input id="dip" type="checkbox"> Quiet the movie while a friend speaks</label>
+        </div>
+
+        <section class="about">
+          <h2>About this room</h2>
+          <dl class="details">
+            <dt>Name</dt>
+            <dd>
+              <span id="room-name"></span>
+              <button class="text-btn" type="button" id="rename">Rename</button>
+              <form class="input-append put" id="rename-form" hidden>
+                <input id="new-name" type="text" maxlength="40" autocomplete="off" aria-label="The room’s name">
+                <button class="btn" type="submit">Save</button>
+              </form>
+            </dd>
+            <dt>People</dt><dd id="room-people"></dd>
+            <dt>Who can join</dt><dd>Anyone with this link</dd>
+          </dl>
         </section>
-
-        <aside aria-label="People and sound">
-          <ul class="people" id="people"></ul>
-
-          <div class="btn-toolbar">
-            <button class="btn" type="button" id="mic" title="V">Mute</button>
-            <button class="btn" type="button" id="camera" title="Shift+V">Turn camera on</button>
-          </div>
-
-          <div class="sound">
-            <label for="friends-volume">Friends</label>
-            <input id="friends-volume" type="range" min="0" max="1" step="0.01">
-            <label for="movie-volume">Movie</label>
-            <input id="movie-volume" type="range" min="0" max="1" step="0.01">
-          </div>
-          <label class="checkbox"><input type="checkbox" id="dip"> Quiet the movie while a friend speaks</label>
-        </aside>
-      </div>
+      </aside>
     </main>
   </div>
+
+  <template id="person">
+    <li class="person">
+      <div class="cam">
+        <svg class="icon" role="img" aria-label="Camera off"><use href="#icon-camera-off"/></svg>
+        <video playsinline autoplay></video>
+      </div>
+      <div class="who">
+        <span class="name"></span>
+        <svg class="icon speaks" role="img" aria-label="speaking"><use href="#icon-speaking"/></svg>
+        <svg class="icon muted" role="img" aria-label="muted"><use href="#icon-mic-off"/></svg>
+      </div>
+      <small class="note"></small>
+    </li>
+  </template>
 </body>
 </html>

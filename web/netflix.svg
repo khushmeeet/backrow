@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>Netflix</title>
+  <rect width="24" height="24" rx="5" fill="#141414"/>
+  <path d="M8 5h2.600v14L8 19.300zM13.400 5H16v14.300l-2.600-.3z" fill="#B1060F"/>
+  <path d="M8 5h2.600L16 19.300l-2.700-.3z" fill="#E50914"/>
+</svg>
