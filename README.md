@@ -32,6 +32,24 @@ Put it behind something that serves HTTPS and passes WebSockets through.
 
 Restarting the server pauses the movie. Everyone reconnects by themselves, and the group's place is kept.
 
+## Run it on Fly at backrow.party
+
+`fly.toml` and the `Dockerfile` run one machine with the room's file on a volume. Only ever run one: the room lives in the server's memory.
+
+First time, from the repository root:
+
+```sh
+fly launch --copy-config --no-deploy   # keeps fly.toml; pick another app name if "backrow" is taken
+fly volumes create backrow_data --region sjc --size 1
+fly deploy --ha=false
+fly logs                               # the room's link is printed once, at start
+fly certs add backrow.party
+```
+
+`fly certs add` prints the records to add in Cloudflare's DNS for backrow.party: an `A` and an `AAAA` named `@`. Set both to **DNS only** (grey cloud), so Fly can issue the certificate and no other proxy sees the room's link. `fly certs check backrow.party` says when it's issued.
+
+Use `https://backrow.party`: the extension only talks to that address, so on `backrow.fly.dev` the call works but the movie won't stay in step. Download the extension again from the new room page, after removing one built for `localhost`.
+
 ## The extension
 
 Each person downloads it from the room's page, with the room's address already in it. To write both packages to `dist/`, for a store listing or for Xcode:
