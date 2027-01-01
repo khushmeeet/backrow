@@ -447,14 +447,16 @@
   let dipTimer = 0;
   let applied = -1;
 
-  function applyVolume() {
+  // exact: the ramp's last step, which must land even when it's tiny, or the
+  // movie stays just under the friend's own volume.
+  function applyVolume(exact = false) {
     if (volume === null) {
       // First time: start from whatever this player was set to.
       if (landed) send({ t: 'set', movie: video.volume });
       return;
     }
     const v = Math.min(1, Math.max(0, volume * level));
-    if (Math.abs(video.volume - v) > 1e-4) { applied = v; video.volume = v; }
+    if (video.volume !== v && (exact || Math.abs(video.volume - v) > 1e-4)) { applied = v; video.volume = v; }
   }
 
   function onVolume() {
@@ -474,7 +476,7 @@
       const step = speed * (now - then);
       then = now;
       level = dipTo < level ? Math.max(dipTo, level - step) : Math.min(dipTo, level + step);
-      if (video && view?.media && !site.ad) applyVolume();
+      if (video && view?.media && !site.ad) applyVolume(level === dipTo);
       if (level === dipTo) clearInterval(dipTimer);
     }, 30);
   }
