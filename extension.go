@@ -13,7 +13,7 @@ import (
 	"slices"
 )
 
-const version = "0.5.0"
+const version = "1.0.0"
 
 //go:embed extension
 var extensionFiles embed.FS
